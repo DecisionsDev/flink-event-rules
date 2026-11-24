@@ -760,6 +760,28 @@ and `DI_ZEN_USERNAME` / `DI_ZEN_API_KEY` are set; without them it uses your own 
 
 See [Building against a local Decision Designer installation](#building-against-a-local-decision-designer-installation)
 for the full walkthrough and TLS options.
+### Upgrading the DI CMS version: archives must be rebuilt
+
+A Decision Service archive can only be loaded by the engine runtime it was built for. The runtime
+shipped in the `foundation` JAR must match the `engineRuntimeVersion` recorded in the archive's
+`META-INF/decisionServiceArchive.json` (and `Implementation-Version` in its `MANIFEST.MF`).
+
+When you upgrade the DI CMS / Decision Designer version, or change `foundation.version`, **existing application archives
+are no longer compatible and must be rebuilt** against the new version, including the prebuilt
+`samples/*/*.jar` archives. Loading a stale archive fails with:
+
+```
+EngineInvalidStateException: Engine Runtime Version found for decision <name> is 3.12.3
+engine runtime version expected 3.12.1
+```
+
+Until the sample archives are rebuilt, tests that load them are skipped (not failed) when the
+archive and classpath runtime versions differ, for example
+`StatefulAgentProcessorTest$ProcessBroadcastDispatch.successfulLoadAcksLoaded`.
+Rebuild an archive with [`scripts/build-decision-service.sh`](scripts/build-decision-service.sh)
+(see below).
+
+
 
 ### Building a Decision Service archive
 

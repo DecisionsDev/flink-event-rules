@@ -1524,6 +1524,18 @@ class StatefulAgentProcessorTest {
                 "../samples/banking-fraud-agent/Fraud_Detection_Service_1.6.0.jar");
             org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.Files.exists(jar),
                 "sample archive must exist to run this test");
+            // A DI archive only loads on the engine runtime it was built for. After a DI CMS /
+            // foundation upgrade the checked-in sample must be rebuilt (see README), so skip
+            // instead of failing while it is still built for the previous runtime.
+            String archiveRuntime;
+            try (java.util.jar.JarFile jf = new java.util.jar.JarFile(jar.toFile())) {
+                archiveRuntime = jf.getManifest().getMainAttributes().getValue("Implementation-Version");
+            }
+            String classpathRuntime = com.ibm.rules.engine.runtime.impl.EngineRuntimeVersionImpl
+                .getInstance().getVersion();
+            org.junit.jupiter.api.Assumptions.assumeTrue(classpathRuntime.equals(archiveRuntime),
+                "sample archive is built for engine runtime " + archiveRuntime
+                    + " but the classpath provides " + classpathRuntime + " — rebuild the archive");
             String sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest
                 .getInstance("SHA-256").digest(java.nio.file.Files.readAllBytes(jar)));
 

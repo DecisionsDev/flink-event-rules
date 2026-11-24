@@ -528,6 +528,7 @@ describe('AgentDiagramEditor', () => {
         const fetchMock = mockFetch();
         await fetchArchive();
         fireEvent.click(screen.getByRole('button', { name: /close editor/i }));
+        expect(screen.getByRole('heading', { name: 'Unsaved changes' })).toBeInTheDocument();
         expect(fetchMock.mock.calls.some(([u]) => u.endsWith('/jar'))).toBe(false);
         expect(fetchMock.mock.calls.some(([u, o]) => u.endsWith('/api/agents') && o?.method === 'POST')).toBe(false);
       });
@@ -618,6 +619,65 @@ describe('AgentDiagramEditor', () => {
       expect(uploadOptions.body.get('project').name).toBe('Orders Service.zip');
       const agent = JSON.parse(fetchMock.mock.calls[1][1].body).descriptor.agents[0];
       expect(agent.ruleset.project).toBe('samples/orders/di-project/Orders Service.zip');
+    });
+
+    test.each([
+      ['decision archive jar', 0, 'new-rules.jar', 'application/java-archive', 'samples/orders/new-rules.jar'],
+      ['decision archive jar with the same file name', 0, 'rules.jar', 'application/java-archive', 'samples/orders/rules.jar'],
+      ['Decision Service project zip', 1, 'Orders.zip', 'application/zip', 'di-project/Orders.zip'],
+    ])('replacing the %s marks the editor as dirty', async (_, index, name, type, expected) => {
+      global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+      const onClose = vi.fn();
+      const { container } = render(
+        <AgentDiagramEditor onClose={onClose} initialFolderName="orders" initialDescriptor={descriptor} />,
+      );
+      selectNode('Order Agent');
+      const input = container.querySelectorAll('input[type="file"]')[index];
+      fireEvent.change(input, { target: { files: [new File(['content'], name, { type })] } });
+      expect(await screen.findByDisplayValue(expected)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /close editor/i }));
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByRole('heading', { name: 'Unsaved changes' })).toBeInTheDocument();
+    });
+
+    describe.each([
+      ['after', true],
+      ['before', false],
+    ])('with a registered Decision Service project, replacing the archive %s the project is loaded', (_, afterLoad) => {
+      test('marks the editor as dirty', async () => {
+        const zipPath = path.resolve(__dirname, '../../samples/banking-fraud-agent/di-project/FraudDetectionService.zip');
+        const buf = fs.readFileSync(zipPath);
+        const arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+        let release;
+        const gate = new Promise(r => { release = r; });
+        global.fetch = vi.fn(async () => {
+          if (!afterLoad) await gate;
+          return { ok: true, arrayBuffer: async () => arrayBuffer };
+        });
+        const onClose = vi.fn();
+        const { container } = render(
+          <AgentDiagramEditor
+            onClose={onClose}
+            initialFolderName="orders"
+            initialDescriptor={{
+              ...descriptor,
+              agents: [{ ...descriptor.agents[0], ruleset: { ...descriptor.agents[0].ruleset, project: 'samples/orders/di-project/FraudDetectionService.zip' } }],
+            }}
+          />,
+        );
+        selectNode('Order Agent');
+        if (afterLoad) await new Promise(r => setTimeout(r, 300));
+        const jarInput = container.querySelectorAll('input[type="file"]')[0];
+        fireEvent.change(jarInput, { target: { files: [new File(['x'], 'new-rules.jar')] } });
+        expect(await screen.findByDisplayValue('samples/orders/new-rules.jar')).toBeInTheDocument();
+        if (!afterLoad) {
+          release();
+          await new Promise(r => setTimeout(r, 300));
+        }
+        fireEvent.click(screen.getByRole('button', { name: /close editor/i }));
+        expect(onClose).not.toHaveBeenCalled();
+        expect(screen.getByRole('heading', { name: 'Unsaved changes' })).toBeInTheDocument();
+      });
     });
 
     test('references can be added, edited and removed', async () => {

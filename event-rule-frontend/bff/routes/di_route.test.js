@@ -5,7 +5,7 @@
 'use strict';
 
 const express = require('express');
-const { createAdsRouter } = require('./di_route');
+const { createAdsRouter, resetRunningArchive } = require('./di_route');
 const fs = require('fs').promises;
 const path = require('path');
 const os = require('os');
@@ -198,6 +198,58 @@ describe('DI Runtime (IBM Decision Intelligence) Router', () => {
       await getHandler().route.stack[0].handle(req, res);
       expect(resStatus).toBe(400);
       expect(resJson.error).toContain('decisionId is required');
+    });
+  });
+
+  describe('DI runtime error details (unknown deployment space)', () => {
+    const http = require('http');
+    const incident = {
+      output: null,
+      incident: {
+        incidentCategory: 'Error when getting decision IDs',
+        stackTrace: "com.ibm.decision.runtime.model.DecisionNotFoundException: The deployment space 'embedded' was not found\n\tat X.y(X.java:1)",
+      },
+    };
+    let server;
+    let body;
+
+    beforeEach(async () => {
+      body = JSON.stringify(incident);
+      server = http.createServer((req, res) => { res.statusCode = 404; res.end(body); });
+      await new Promise(r => server.listen(0, '127.0.0.1', r));
+    });
+
+    afterEach(async () => {
+      await new Promise(r => server.close(r));
+    });
+
+    const call = async (path, query) => {
+      const url = `http://127.0.0.1:${server.address().port}`;
+      const r = createAdsRouter({ diRuntimes: [{ id: 'rt', url }], samplesDir: tmpDir, isValidAgentId });
+      const match = r.stack.find(s => s.route && s.route.path === path && s.route.methods.get);
+      const out = { status: 200 };
+      const res = { status: (s) => { out.status = s; return res; }, set: () => res, json: (d) => { out.body = d; return res; } };
+      await match.route.stack[0].handle({ params: { id: 'rt' }, query }, res);
+      return out;
+    };
+
+    test('decision listing surfaces the runtime reason', async () => {
+      const out = await call('/:id/decisions', {});
+      expect(out.status).toBe(502);
+      expect(out.body.error).toBe("DI runtime returned status 404: The deployment space 'embedded' was not found");
+    });
+
+    test('archive download names the space and the runtime reason', async () => {
+      const out = await call('/:id/archive', { decisionId: 'p/svc/1' });
+      expect(out.status).toBe(404);
+      expect(out.body.error).toContain("deployment space 'embedded'");
+      expect(out.body.error).toContain("The deployment space 'embedded' was not found");
+    });
+
+    test('a non-JSON error body keeps the plain message', async () => {
+      body = 'Bad Request';
+      const out = await call('/:id/decisions', {});
+      expect(out.body.error).toBe('DI runtime returned status 404');
     });
   });
 
@@ -896,6 +948,7 @@ describe('active archive tracking (acknowledged loads, agents.json, restore defa
   let tmpDir; let server; let published; let waits;
 
   beforeEach(async () => {
+    resetRunningArchive();
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ads-active-'));
     published = []; waits = [];
     server = http.createServer((req, res) => {
@@ -905,6 +958,7 @@ describe('active archive tracking (acknowledged loads, agents.json, restore defa
     await new Promise(r => server.listen(0, '127.0.0.1', r));
   });
   afterEach(async () => {
+    resetRunningArchive();
     await new Promise(r => server.close(r));
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
@@ -1342,6 +1396,23 @@ describe('active archive tracking (acknowledged loads, agents.json, restore defa
       expect(out.body.isDefault).toBe(false);
       expect(out.body.active.filename).toBe(LOADED_FILE);
       expect(out.body.default.filename).toBe('Svc_1.0.jar');
+    });
+
+    test('after a confirmed refresh with updateAgentsJson=false the loaded archive is active and default is kept', async () => {
+      await writeUc(AGENTS());
+      await refresh(undefined, 'false');
+      const out = await status();
+      expect(out.body.isDefault).toBe(false);
+      expect(out.body.active.filename).toBe(LOADED_FILE);
+      expect(out.body.default.filename).toBe('Svc_1.0.jar');
+    });
+
+    test('resetRunningArchive clears the in-memory override', async () => {
+      await writeUc(AGENTS());
+      await refresh(undefined, 'false');
+      expect((await status()).body.active.filename).toBe(LOADED_FILE);
+      resetRunningArchive('uc');
+      expect((await status()).body.active.filename).toBe('Svc_1.0.jar');
     });
 
     test('a failed refresh does not change the active archive', async () => {

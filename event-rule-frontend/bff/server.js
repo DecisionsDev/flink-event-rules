@@ -1084,7 +1084,7 @@ const { createAdsRouter }       = require('./routes/di_route');
 const { createScenariosRouter } = require('./routes/scenarios');
 const { createArchiveAckWaiter } = require('./routes/archive_status');
 
-app.use('/api/ads-runtimes',                  createAdsRouter({
+const adsRouter = createAdsRouter({
   diRuntimes:    DI_RUNTIMES,
   samplesDir:    SAMPLES_DIR,
   isValidAgentId,
@@ -1098,7 +1098,8 @@ app.use('/api/ads-runtimes',                  createAdsRouter({
   ackTimeoutMs: Number(process.env.ARCHIVE_ACK_TIMEOUT_MS) || 30000,
   // Where ./samples is mounted in the Flink containers (docker-compose.yml).
   flinkSamplesMount: process.env.FLINK_SAMPLES_MOUNT || '/opt/flink/samples',
-}));
+});
+app.use('/api/ads-runtimes', adsRouter);
 app.use('/api/use-cases/:useCase/scenarios',  createScenariosRouter({
   samplesDir:    SAMPLES_DIR,
   isValidAgentId,
@@ -3273,6 +3274,9 @@ app.post('/api/agents/:id/stop', async (req, res) => {
 
     // d) Entity state snapshot cache for this use-case
     entityStateStore.delete(id);
+
+    // e) In-memory running ruleset override
+    adsRouter.resetRunningArchive?.(id);
   } catch (stateErr) {
     console.error(`[agents] Failed to clear runtime state for agentId=${id}:`, stateErr.message);
   }

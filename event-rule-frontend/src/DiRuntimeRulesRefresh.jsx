@@ -227,9 +227,6 @@ export default function DiRuntimeRulesRefresh({ useCaseId, disabled = false, dis
           {expanded ? '−' : '+'}
         </button>
         Refresh Rules
-        {!expanded && selected && (
-          <span className="rr-header-chip" title={selected.id}>{selected.label}</span>
-        )}
       </div>
       <div id="refresh-rules-body" hidden={!expanded} className="agent-mgmt-refresh-body">
         {disabled && disabledReason && <div className="rr-note rr-note--warn">{disabledReason}</div>}

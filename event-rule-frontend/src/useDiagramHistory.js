@@ -191,6 +191,19 @@ export function useDiagramHistory(initialSnapshot) {
     presentRef.current = deepClone(snapshot);
   }, []);
 
+  // Apply a derived, non-user change (e.g. metadata loaded asynchronously) to every snapshot,
+  // baseline included, so it neither counts as a user change nor hides one made meanwhile.
+  const patchNodes = useCallback((mapNode) => {
+    const patch = (snap) => (snap ? { ...snap, nodes: (snap.nodes || []).map(mapNode) } : snap);
+    savedBaselineRef.current = patch(savedBaselineRef.current);
+    presentRef.current = patch(presentRef.current);
+    debounceStartSnapshotRef.current = patch(debounceStartSnapshotRef.current);
+    pastRef.current = pastRef.current.map(patch);
+    futureRef.current = futureRef.current.map(patch);
+    setPast(pastRef.current);
+    setFuture(futureRef.current);
+  }, []);
+
   const isDirty = useCallback(() => {
     commitDebounced();
     return !areSnapshotsEqual(presentRef.current, savedBaselineRef.current, { ignorePositions: true });
@@ -250,6 +263,7 @@ export function useDiagramHistory(initialSnapshot) {
     startDrag,
     stopDrag,
     setBaseline,
+    patchNodes,
     presentRef,
     savedBaselineRef,
     isDirty,

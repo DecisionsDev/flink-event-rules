@@ -1441,6 +1441,7 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
     startDrag,
     stopDrag,
     setBaseline,
+    patchNodes,
     presentRef,
     isDirty,
   } = useDiagramHistory({
@@ -1512,32 +1513,29 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
           const { classes, attributes, operationVariables, operationOutputTypes } =
             await exploreDecisionServiceProject(await res.arrayBuffer());
           if (cancelled) return;
-          setNodes(nds => {
-            const nextNodes = nds.map(x => (x.id === n.id
-              ? {
-                ...x,
-                data: {
-                  ...x.data,
-                  ruleClasses: classes,
-                  ruleAttributes: attributes,
-                  ruleOperationVariables: operationVariables,
-                  ruleOperationOutputTypes: operationOutputTypes,
-                  ruleProjectError: '',
-                },
-              }
-              : x));
-            setBaseline({ nodes: nextNodes, edges, agentsMeta });
-            return nextNodes;
-          });
+          // Loaded vocabulary, not a user edit: patch it into the baseline and history too.
+          const patchNode = (x) => (x.id === n.id
+            ? {
+              ...x,
+              data: {
+                ...x.data,
+                ruleClasses: classes,
+                ruleAttributes: attributes,
+                ruleOperationVariables: operationVariables,
+                ruleOperationOutputTypes: operationOutputTypes,
+                ruleProjectError: '',
+              },
+            }
+            : x);
+          setNodes(nds => nds.map(patchNode));
+          patchNodes(patchNode);
         } catch (err) {
           if (cancelled) return;
-          setNodes(nds => {
-            const nextNodes = nds.map(x => (x.id === n.id
-              ? { ...x, data: { ...x.data, ruleProjectError: `Cannot load project ${path}: ${err.message}` } }
-              : x));
-            setBaseline({ nodes: nextNodes, edges, agentsMeta });
-            return nextNodes;
-          });
+          const patchNode = (x) => (x.id === n.id
+            ? { ...x, data: { ...x.data, ruleProjectError: `Cannot load project ${path}: ${err.message}` } }
+            : x);
+          setNodes(nds => nds.map(patchNode));
+          patchNodes(patchNode);
         }
       })();
     }

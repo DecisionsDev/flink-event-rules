@@ -142,6 +142,24 @@ function diRequest(url, username, apiKey, binary = false, rejectUnauthorized = t
   });
 }
 
+/**
+ * Reason given by the DI runtime for a failed request, or '' when there is none. The runtime
+ * answers errors with `{ output, incident: { incidentCategory, stackTrace } }`, e.g.
+ * "The deployment space 'embedded' was not found" for an unknown space. Accepts the Buffer,
+ * string or parsed JSON body that diRequest resolves with; never throws.
+ */
+function runtimeErrorDetail(body) {
+  let parsed = body;
+  if (Buffer.isBuffer(body) || typeof body === 'string') {
+    try { parsed = JSON.parse(body.toString('utf8')); } catch { return ''; }
+  }
+  const incident = parsed && typeof parsed === 'object' ? parsed.incident : null;
+  if (!incident || typeof incident !== 'object') return '';
+  const firstLine = String(incident.stackTrace || '').split('\n')[0];
+  const m = /^[\w.$]+(?:Exception|Error):\s*(.+)$/.exec(firstLine.trim());
+  return (m ? m[1] : String(incident.incidentCategory || '')).trim();
+}
+
 // ── Use-case binding ──────────────────────────────────────────────────────────
 
 /**
@@ -263,17 +281,31 @@ function describeJar(jarPath) {
   return { filename, path: jarPath.trim(), service: m ? m[1] : '', version: m ? m[2] : '' };
 }
 
+const runningArchives = new Map(); // useCaseId -> relPath of archive loaded into the running job
+
+function resetRunningArchive(useCaseId) {
+  if (useCaseId) {
+    runningArchives.delete(useCaseId);
+  } else {
+    runningArchives.clear();
+  }
+}
+
 /**
- * Archive a use case runs and its default. agents.json is written only after the job confirmed a
- * load, so ruleset.path IS the loaded archive. inSync is false when the agents disagree.
+ * Archive a use case runs and its default. When a job is running an archive loaded live into
+ * memory (from a refresh), `runningOverride` reflects that in-memory active archive.
+ * Otherwise ruleset.path from agents.json is the active archive. inSync is false when the agents disagree.
  */
-function rulesStatus(descriptor) {
+function rulesStatus(descriptor, runningOverride = null) {
   const rulesets = (Array.isArray(descriptor?.agents) ? descriptor.agents : [])
     .map(a => a?.ruleset).filter(r => r && typeof r === 'object');
   const paths = rulesets.map(r => (typeof r.path === 'string' ? r.path.trim() : '')).filter(Boolean);
   const defaults = rulesets.map(defaultJarPath).filter(Boolean);
-  const active = describeJar(paths[0]);
-  const dflt = describeJar(defaults[0]) || active;
+  if (paths.length === 0 && defaults.length === 0) {
+    return { active: null, default: null, isDefault: false, inSync: true };
+  }
+  const active = (runningOverride ? describeJar(runningOverride) : null) || describeJar(paths[0]);
+  const dflt = describeJar(defaults[0]) || describeJar(paths[0]);
   return {
     active,
     default: dflt,
@@ -397,7 +429,10 @@ function createAdsRouter({
         return res.status(401).json({ error: 'DI runtime authentication failed. Check username/apiKey in DI_RUNTIMES config.' });
       }
       if (statusCode < 200 || statusCode >= 300) {
-        return res.status(502).json({ error: `DI runtime returned status ${statusCode}` });
+        const detail = runtimeErrorDetail(body);
+        return res.status(502).json({
+          error: `DI runtime returned status ${statusCode}${detail ? `: ${detail}` : ''}`,
+        });
       }
       // IBM ADS Runtime API (v1/deploymentSpaces/.../decisions) returns a flat
       // string[] where each element is the full decision path used as the decision ID
@@ -468,11 +503,18 @@ function createAdsRouter({
         return null;
       }
       if (statusCode === 404) {
-        res.status(404).json({ error: `Decision '${decisionId}' not found on DI runtime '${runtimeId}'` });
+        const detail = runtimeErrorDetail(archiveBuffer);
+        res.status(404).json({
+          error: `Decision '${decisionId}' not found on DI runtime '${runtimeId}' (deployment space '${space}')`
+            + (detail ? `: ${detail}` : ''),
+        });
         return null;
       }
       if (statusCode < 200 || statusCode >= 300) {
-        res.status(502).json({ error: `DI runtime returned status ${statusCode} for archive download` });
+        const detail = runtimeErrorDetail(archiveBuffer);
+        res.status(502).json({
+          error: `DI runtime returned status ${statusCode} for archive download${detail ? `: ${detail}` : ''}`,
+        });
         return null;
       }
       if (!archiveBuffer || archiveBuffer.length === 0) {
@@ -662,6 +704,7 @@ function createAdsRouter({
   }
 
   const rulesInFlight = new Set(); // use cases with a refresh/restore running
+  router.resetRunningArchive = resetRunningArchive;
 
   /**
    * Publishes a LOAD command and waits until the running job confirms it. agents.json — and with
@@ -743,6 +786,7 @@ function createAdsRouter({
         } };
       }
     }
+    runningArchives.set(useCaseId, relPath);
     console.log(`[di] Rules for '${useCaseId}' now ${filename} sha256=${sha256} (confirmed by ${agentIds.join(', ')})`
       + `${updateAgentsJson ? '' : '; agents.json not updated'}`);
     return { status: 200, body: {
@@ -892,6 +936,9 @@ function createAdsRouter({
         const { status, body } = await loadAndConfirm({
           useCaseId, descriptor, topics, filename, sha256, requestPrefix: 'restore-default',
         });
+        if (status === 200) {
+          runningArchives.delete(useCaseId);
+        }
         return res.status(status).json(status === 200 ? { ...body, restored: true } : body);
       } catch (err) {
         console.error(`[di] Restoring the default archive of '${useCaseId}' failed:`, err.message);
@@ -915,12 +962,13 @@ function createAdsRouter({
     const loaded = await readUseCaseDescriptor(useCaseId);
     if (loaded.error) return res.status(loaded.status).json({ error: loaded.error });
     if (loaded.parseError) return res.status(500).json({ error: `Could not read agents.json: ${loaded.parseError}` });
-    return res.json({ useCaseId, ...rulesStatus(loaded.descriptor) });
+    const runningOverride = runningArchives.get(useCaseId) || null;
+    return res.json({ useCaseId, ...rulesStatus(loaded.descriptor, runningOverride) });
   });
 
   return router;
 }
 
 module.exports = {
-  createAdsRouter, resolveRulesetService, boundServices, isDecisionBound, rulesStatus, archiveFileName,
+  createAdsRouter, resetRunningArchive, resolveRulesetService, boundServices, isDecisionBound, rulesStatus, archiveFileName,
 };

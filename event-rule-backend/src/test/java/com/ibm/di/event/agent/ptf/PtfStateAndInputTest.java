@@ -117,6 +117,21 @@ class PtfStateAndInputTest {
         }
 
         @Test
+        @DisplayName("UPDATE modifies timepoint and description, unknown id is ignored")
+        void updateSchedule() {
+            ScheduleBook b = new ScheduleBook(new SchedulePtfState());
+            b.apply(List.of(start("a", "2026-01-01T00:00:00Z")));
+            b.apply(List.of(new ScheduleRequest("a", "updated-desc", "2026-01-05T00:00:00Z", ScheduleRequest.Status.UPDATE),
+                new ScheduleRequest("unknown", "desc", "2026-01-10T00:00:00Z", ScheduleRequest.Status.UPDATE)));
+            assertEquals(1, b.timepoints().size());
+            long tNew = java.time.Instant.parse("2026-01-05T00:00:00Z").toEpochMilli();
+            assertEquals(List.of(tNew), b.timepoints());
+            List<ScheduleRequest> fired = b.fire(tNew);
+            assertEquals(1, fired.size());
+            assertEquals("updated-desc", fired.get(0).getDescription());
+        }
+
+        @Test
         @DisplayName("CANCELALL empties the book")
         void cancelAll() {
             ScheduleBook b = new ScheduleBook(new SchedulePtfState());

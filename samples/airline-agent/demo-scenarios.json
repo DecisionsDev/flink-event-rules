@@ -29,8 +29,50 @@
     ]
   },
   {
+    "id": "delay-flight",
+    "label": "2. Delay Flight and postpone Check-In Open",
+    "description": "Open the flight, then delay the flight and receive a Check-In Open event 48h before the new expected date",
+    "events": [
+      {
+        "type": "FlightEvent",
+        "topic": "agent-flight-events",
+        "payload": {
+          "timestamp": "2026-10-01T20:29:16Z",
+          "flightNumber": "EK123",
+          "type": "FLIGHTOPEN"
+        }
+      },
+      {
+        "type": "FlightEvent",
+        "topic": "agent-flight-events",
+        "payload": {
+          "timestamp": "2026-10-02T12:00:00Z",
+          "flightNumber": "EK123",
+          "type": "FLIGHTDELAYED",
+          "flight" : {
+            "flightNumber": "EK123",
+            "expectedDate": "2026-10-17T21:29:16Z"
+          } 
+        }
+      },
+      {
+        "type": "FlightEvent",
+        "topic": "agent-flight-events",
+        "payload": {
+          "timestamp": "2026-10-16T20:30:00Z",
+          "flightNumber": "EK123",
+          "type": "FLIGHTINFO",
+          "flight": {
+            "flightNumber": "EK123",
+            "aircraftId": "AF-000-TZ"
+          }
+        }
+      }
+    ]
+  },  
+  {
     "id": "multiple_flight_delay",
-    "label": "2. Multiple Flight Delays",
+    "label": "3. Multiple Flight Delays",
     "description": "Receive multiple flight delayed events in a short period of time",
     "events": [
       {
@@ -86,7 +128,7 @@
   },
   {
     "id": "passenger-checkin",
-    "label": "3. Passenger Check-In",
+    "label": "4. Passenger Check-In",
     "description": "Process Passenger checking event. Send a flight notification if check-in occurs more than 48h before flight.",
     "events": [
       {
@@ -122,7 +164,7 @@
   },
   {
     "id": "meal-shortage-situation",
-    "label": "4. Meal Shortage Situation",
+    "label": "5. Meal Shortage Situation",
     "description": "Detect meal shortage situations. This situation occurs when number of checked-in passenger exceeds the number of available meals.",
     "events": [
       {
@@ -171,5 +213,47 @@
         }
       }
     ]
-  }  
+  },
+  {
+    "id": "long-haul-flight",
+    "label": "6. Notify Long Haul Flights",
+    "description": "Open the flight, change 'RANGE THRESHOLD' to be notified about Long Haul Flights",
+    "events": [
+      {
+        "type": "FlightEvent",
+        "topic": "agent-flight-events",
+        "payload": {
+          "timestamp": "2026-10-05T20:29:16Z",
+          "flightNumber": "EK123",
+          "type": "FLIGHTOPEN"
+        }
+      },
+      {
+        "type": "FlightEvent",
+        "topic": "agent-flight-events",
+        "payload": {
+          "timestamp": "2026-10-06T12:00:00Z",
+          "flightNumber": "EK123",
+          "type": "FLIGHTUPDATED",
+          "flight" : {
+            "flightNumber": "EK123",
+            "RANGETHRESHOLD": 10000
+          } 
+        }
+      },
+      {
+        "type": "FlightEvent",
+        "topic": "agent-flight-events",
+        "payload": {
+          "timestamp": "2026-10-16T20:30:00Z",
+          "flightNumber": "EK123",
+          "type": "FLIGHTINFO",
+          "flight": {
+            "flightNumber": "EK123",
+            "aircraftId": "AF-000-TZ"
+          }
+        }
+      }
+    ]
+  }    
 ]

@@ -70,6 +70,7 @@ public class ScheduleManager {
         for (ScheduleRequest r : requests) {
             switch (r.getStatus()) {
                 case START     -> start(r, timerService);
+                case UPDATE    -> update(r, timerService);
                 case CANCEL    -> {
                     if (!cancel(r.getId(), timerService)) {
                         LOG.debug("[{}] CANCEL ignored: no schedule with id={}", tag, r.getId());
@@ -78,6 +79,31 @@ public class ScheduleManager {
                 case CANCELALL -> cancelAll(timerService);
             }
         }
+    }
+
+    /**
+     * Updates an existing schedule; cancels the previous timer/entry and registers the new timepoint.
+     * If no schedule with the given id exists, the request is ignored.
+     */
+    private void update(ScheduleRequest r, TimerService timerService) throws Exception {
+        ScheduleRequest existing = byId.get(r.getId());
+        if (existing == null) {
+            LOG.debug("[{}] UPDATE ignored: no schedule with id={}", tag, r.getId());
+            return;
+        }
+        String description = (r.getDescription() != null && !r.getDescription().isEmpty())
+            ? r.getDescription()
+            : existing.getDescription();
+        ScheduleRequest updated = new ScheduleRequest(r.getId(), description, r.getTimepoint(), r.getStatus());
+        cancel(r.getId(), timerService);
+        long ms = updated.timepointMs();
+        byId.put(updated.getId(), updated);
+        List<String> ids = idsByTime.get(ms);
+        List<String> updatedList = ids == null ? new ArrayList<>() : new ArrayList<>(ids);
+        updatedList.add(updated.getId());
+        idsByTime.put(ms, updatedList);
+        timerService.registerEventTimeTimer(ms);
+        LOG.debug("[{}] Schedule updated id={} timepoint={}", tag, updated.getId(), updated.getTimepoint());
     }
 
     /** Registers the schedule; an existing schedule with the same id is cancelled first. */

@@ -72,10 +72,10 @@ public final class ScheduleRequests {
      * Validates one schedule request payload.
      *
      * <ul>
-     *   <li>{@code status} is required: {@code START}, {@code CANCEL} or {@code CANCELALL}
+     *   <li>{@code status} is required: {@code START}, {@code UPDATE}, {@code CANCEL} or {@code CANCELALL}
      *       (case-insensitive);</li>
-     *   <li>{@code id} is required for {@code START} and {@code CANCEL};</li>
-     *   <li>{@code timepoint} is required for {@code START}, ISO-8601 UTC such as
+     *   <li>{@code id} is required for {@code START}, {@code UPDATE} and {@code CANCEL};</li>
+     *   <li>{@code timepoint} is required for {@code START} and {@code UPDATE}, ISO-8601 UTC such as
      *       {@code 2026-10-18T23:29:16Z};</li>
      *   <li>{@code description}, when present, must be a string.</li>
      * </ul>
@@ -96,7 +96,7 @@ public final class ScheduleRequests {
                 statusNode.asText().trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(
-                "unknown status '" + statusNode.asText() + "' (expected START, CANCEL or CANCELALL)");
+                "unknown status '" + statusNode.asText() + "' (expected START, UPDATE, CANCEL or CANCELALL)");
         }
 
         JsonNode idNode = n.get("id");
@@ -117,7 +117,7 @@ public final class ScheduleRequests {
         }
 
         String timepoint = null;
-        if (status == ScheduleRequest.Status.START) {
+        if (status == ScheduleRequest.Status.START || status == ScheduleRequest.Status.UPDATE) {
             JsonNode tpNode = n.get("timepoint");
             if (tpNode == null || !tpNode.isTextual()) {
                 throw new IllegalArgumentException("timepoint is missing or not a string");

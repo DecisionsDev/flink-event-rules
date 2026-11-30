@@ -95,6 +95,14 @@ class ScheduleManagerTest {
         return new ScheduleRequest(id, "desc-" + id, tp, ScheduleRequest.Status.START);
     }
 
+    private static ScheduleRequest update(String id, String tp) {
+        return new ScheduleRequest(id, "desc-" + id, tp, ScheduleRequest.Status.UPDATE);
+    }
+
+    private static ScheduleRequest update(String id, String desc, String tp) {
+        return new ScheduleRequest(id, desc, tp, ScheduleRequest.Status.UPDATE);
+    }
+
     private static ScheduleRequest cancel(String id) {
         return new ScheduleRequest(id, null, null, ScheduleRequest.Status.CANCEL);
     }
@@ -122,6 +130,16 @@ class ScheduleManagerTest {
         }
 
         @Test
+        void validUpdate() throws Exception {
+            ScheduleRequest r = ScheduleRequests.validate(json(
+                "{\"id\":\"a\",\"description\":\"d\",\"timepoint\":\"" + T1 + "\",\"status\":\"UPDATE\"}"));
+            assertEquals("a", r.getId());
+            assertEquals("d", r.getDescription());
+            assertEquals(T1_MS, r.timepointMs());
+            assertEquals(ScheduleRequest.Status.UPDATE, r.getStatus());
+        }
+
+        @Test
         void statusIsCaseInsensitive() throws Exception {
             assertEquals(ScheduleRequest.Status.CANCEL, ScheduleRequests.validate(
                 json("{\"id\":\"a\",\"status\":\"cancel\"}")).getStatus());
@@ -146,10 +164,14 @@ class ScheduleManagerTest {
                 "{\"id\":\"a\"}",                                              // no status
                 "{\"id\":\"a\",\"status\":\"PAUSE\"}",                         // unknown status
                 "{\"status\":\"START\",\"timepoint\":\"" + T1 + "\"}",         // START without id
+                "{\"status\":\"UPDATE\",\"timepoint\":\"" + T1 + "\"}",        // UPDATE without id
                 "{\"status\":\"CANCEL\"}",                                     // CANCEL without id
                 "{\"id\":\"a\",\"status\":\"START\"}",                         // START without timepoint
+                "{\"id\":\"a\",\"status\":\"UPDATE\"}",                        // UPDATE without timepoint
                 "{\"id\":\"a\",\"status\":\"START\",\"timepoint\":\"tomorrow\"}",
+                "{\"id\":\"a\",\"status\":\"UPDATE\",\"timepoint\":\"tomorrow\"}",
                 "{\"id\":\"a\",\"status\":\"START\",\"timepoint\":\"2026-10-18T23:29:16\"}", // no zone
+                "{\"id\":\"a\",\"status\":\"UPDATE\",\"timepoint\":\"2026-10-18T23:29:16\"}", // no zone
                 "{\"id\":5,\"status\":\"CANCEL\"}",                            // id not a string
                 "{\"id\":\"a\",\"description\":3,\"status\":\"CANCEL\"}"       // description not a string
             };
@@ -213,6 +235,56 @@ class ScheduleManagerTest {
             mgr.apply(List.of(start("a", T1), start("b", T1)), timers);
             assertEquals(java.util.Set.of(T1_MS), timers.eventTimers);
             assertEquals(List.of("a", "b"), idsByTime.get(T1_MS));
+        }
+    }
+
+    // ── UPDATE ────────────────────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("UPDATE")
+    class Update {
+
+        @Test
+        void movesTimerAndUpdatesState() throws Exception {
+            mgr.apply(List.of(start("a", T1)), timers);
+            mgr.apply(List.of(update("a", T2)), timers);
+            assertEquals(java.util.Set.of(T2_MS), timers.eventTimers, "old timer deleted, new registered");
+            assertNull(idsByTime.get(T1_MS));
+            assertEquals(List.of("a"), idsByTime.get(T2_MS));
+            assertEquals(T2, byId.get("a").getTimepoint());
+        }
+
+        @Test
+        void updatesExistingTimepointSharingTimer() throws Exception {
+            mgr.apply(List.of(start("a", T1), start("b", T2)), timers);
+            mgr.apply(List.of(update("a", T2)), timers);
+            assertEquals(java.util.Set.of(T2_MS), timers.eventTimers, "T1 timer deleted, T2 timer retained");
+            assertNull(idsByTime.get(T1_MS));
+            assertEquals(List.of("b", "a"), idsByTime.get(T2_MS));
+        }
+
+        @Test
+        void preservesDescriptionWhenNotProvided() throws Exception {
+            mgr.apply(List.of(start("a", T1)), timers);
+            mgr.apply(List.of(new ScheduleRequest("a", "", T2, ScheduleRequest.Status.UPDATE)), timers);
+            assertEquals("desc-a", byId.get("a").getDescription());
+            assertEquals(T2, byId.get("a").getTimepoint());
+        }
+
+        @Test
+        void overwritesDescriptionWhenProvided() throws Exception {
+            mgr.apply(List.of(start("a", T1)), timers);
+            mgr.apply(List.of(update("a", "new-desc", T2)), timers);
+            assertEquals("new-desc", byId.get("a").getDescription());
+            assertEquals(T2, byId.get("a").getTimepoint());
+        }
+
+        @Test
+        void updateUnknownIdIsNoOp() throws Exception {
+            mgr.apply(List.of(update("unknown", T1)), timers);
+            assertTrue(timers.eventTimers.isEmpty());
+            assertTrue(byId.isEmpty());
+            assertTrue(idsByTime.isEmpty());
         }
     }
 

@@ -75,7 +75,8 @@
                 "date",
                 "origin",
                 "destination",
-                "duration"
+                "duration",
+                "distance"
               ]
             },
             {
@@ -147,7 +148,7 @@
         }
       ],
       "ruleset": {
-        "path": "samples/airline-agent/AirlineDecisionService_1.6.0.jar",
+        "path": "samples/airline-agent/AirlineDecisionService_1.8.1.jar",
         "project": "samples/airline-agent/di-project/AirlineDecisionService.zip",
         "archiveControlTopic": "agent-airline-archive-control",
         "operations": [

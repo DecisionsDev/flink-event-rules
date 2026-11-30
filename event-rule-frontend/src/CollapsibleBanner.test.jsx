@@ -28,8 +28,8 @@ describe('CollapsibleBanner Component', () => {
   test('renders full banner content when expanded by default', () => {
     render(<CollapsibleBanner />);
 
-    // Tech asset sticker
-    expect(screen.getByText('Tech Asset')).toBeInTheDocument();
+    // Demo sticker
+    expect(screen.getByText('Demo')).toBeInTheDocument();
 
     // Hero title
     expect(

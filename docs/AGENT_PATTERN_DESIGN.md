@@ -746,10 +746,10 @@ The Decision Service data model must contain these two types.
 
 | Field         | Type   | Description                                                                                       |
 |---------------|--------|-----------------------------------------------------------------------------------------------------|
-| `id`          | String | Identifier, unique per entity. Required for `START` and `CANCEL`.                                 |
+| `id`          | String | Identifier, unique per entity. Required for `START`, `UPDATE` and `CANCEL`.                       |
 | `description` | String | Free text, handed back unchanged in the `Schedule` event.                                         |
-| `timepoint`   | String | ISO-8601 UTC date-time, e.g. `2026-10-18T23:29:16Z`. Required for `START`.                        |
-| `status`      | String | `START`, `CANCEL` or `CANCELALL`.                                                                  |
+| `timepoint`   | String | ISO-8601 UTC date-time, e.g. `2026-10-18T23:29:16Z`. Required for `START` and `UPDATE`.           |
+| `status`      | String | `START`, `UPDATE`, `CANCEL` or `CANCELALL`.                                                       |
 
 `Schedule` — the event received when a schedule fires:
 
@@ -803,13 +803,14 @@ the entity, emit outbound events, or return further `ScheduleRequest` objects.
 #### Part 1 — handling `ScheduleRequest` results
 
 After the rule engine returns, `StatefulAgentProcessor` reads `scheduleRequestsField` from the result and
-processes each request in order. Invalid requests (unknown status, missing `id` for `START` or
-`CANCEL`, missing or unparsable `timepoint` for `START`, non-string `description`) are logged at
+processes each request in order. Invalid requests (unknown status, missing `id` for `START`, `UPDATE` or
+`CANCEL`, missing or unparsable `timepoint` for `START` or `UPDATE`, non-string `description`) are logged at
 `WARN` and skipped; they never fail the event.
 
 | Status      | Behaviour                                                                                                                       |
 |-------------|-----------------------------------------------------------------------------------------------------------------------------------|
 | `START`     | Registers a Flink **event-time** timer at `timepoint` for the current entity. If a request with the same `id` exists, it is cancelled first and replaced. |
+| `UPDATE`    | Updates the timepoint (and description if provided) of an existing schedule with that `id`, cancelling the timer at the previous timepoint and scheduling a new timer for the new timepoint. If no schedule with that `id` exists, it is ignored. |
 | `CANCEL`    | If a request with that `id` exists for the entity, it is removed; otherwise nothing happens.                                    |
 | `CANCELALL` | Removes every schedule requests registered for the current entity.                                                                        |
 

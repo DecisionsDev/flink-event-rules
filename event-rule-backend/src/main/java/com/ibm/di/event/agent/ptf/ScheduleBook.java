@@ -69,6 +69,7 @@ public final class ScheduleBook {
         for (ScheduleRequest r : requests) {
             switch (r.getStatus()) {
                 case START     -> start(r);
+                case UPDATE    -> update(r);
                 case CANCEL    -> {
                     if (state.requests.remove(r.getId()) == null) {
                         LOG.debug("CANCEL ignored: no schedule with id={}", r.getId());
@@ -114,6 +115,25 @@ public final class ScheduleBook {
 
     private void start(ScheduleRequest r) {
         state.requests.put(r.getId(), write(r));
+    }
+
+    private void update(ScheduleRequest r) {
+        String existingJson = state.requests.get(r.getId());
+        if (existingJson == null) {
+            LOG.debug("UPDATE ignored: no schedule with id={}", r.getId());
+            return;
+        }
+        ScheduleRequest existing;
+        try {
+            existing = MAPPER.readValue(existingJson, ScheduleRequest.class);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Corrupted schedule state for id=" + r.getId(), ex);
+        }
+        String description = (r.getDescription() != null && !r.getDescription().isEmpty())
+            ? r.getDescription()
+            : existing.getDescription();
+        ScheduleRequest updated = new ScheduleRequest(r.getId(), description, r.getTimepoint(), r.getStatus());
+        state.requests.put(updated.getId(), write(updated));
     }
 
     private List<ScheduleRequest> parsed() {

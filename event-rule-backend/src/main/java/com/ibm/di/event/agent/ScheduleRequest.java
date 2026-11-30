@@ -24,7 +24,7 @@ import java.time.Instant;
 /**
  * A request, emitted by a rule, to start or cancel an event-time schedule for the current entity.
  *
- * <p>Instances with status {@link Status#START} are persisted in Flink keyed state until the
+ * <p>Instances with status {@link Status#START} or {@link Status#UPDATE} are persisted in Flink keyed state until the
  * corresponding event-time timer fires or the request is cancelled.  The class follows the
  * Flink POJO rules (public no-arg constructor, private fields with getters/setters) so that
  * Flink can serialize it efficiently.
@@ -37,7 +37,7 @@ public class ScheduleRequest implements Serializable {
     private static final long serialVersionUID = 1L;
 
     /** What the request asks the agent to do. */
-    public enum Status { START, CANCEL, CANCELALL }
+    public enum Status { START, UPDATE, CANCEL, CANCELALL }
 
     /** Identifier of the schedule, unique per entity. */
     private String id;

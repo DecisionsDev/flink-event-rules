@@ -1,3 +1,6 @@
 build-dev.sh
 scripts/dev/
 docs/video/src/
+docker-infra/
+run-on-infra.sh
+event-rule-skill/

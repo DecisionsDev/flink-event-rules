@@ -1,0 +1,76 @@
+# Copyright IBM Corp. 2026
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+services:
+
+  # BFF - Backend-for-Frontend (Kafka to WebSocket bridge)
+  bff:
+    build:
+      context: ./event-rule-frontend/bff
+      dockerfile: Dockerfile
+    container_name: event-rule-bff
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      TOPIC_PARTITIONS: 1
+      PORT: 8080
+      # Browser origin(s) allowed by CORS, e.g. http://myhost:3010 or https://myhost.
+      # Empty → BFF default (http://localhost:3010).
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      SAMPLES_DIR: /app/samples
+      FLINK_URL: http://jobmanager:8081
+      JAR_PATH: /app/flink-jars/event-rule-backend-1.0-SNAPSHOT.jar
+      DI_RUNTIMES: ${DI_RUNTIMES:-}
+      IN_DOCKER: "true"
+      # Must match the Flink containers: it changes the PTF SQL the BFF generates for the SQL view.
+      CHAINING_ENABLED: ${CHAINING_ENABLED:-false}
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./samples:/app/samples
+      - ./event-rule-backend/target:/app/flink-jars:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - event-rule-network
+    restart: unless-stopped
+
+  # Frontend - React Application
+  frontend:
+    build:
+      context: ./event-rule-frontend
+      dockerfile: Dockerfile
+    container_name: event-rule-frontend
+    depends_on:
+      - bff
+    environment:
+      # Override BFF_URL_WS and BFF_URL_HTTP if the BFF is not on localhost:8080.
+      # These values are substituted into the nginx CSP header at container start.
+      BFF_URL_WS: ${BFF_URL_WS:-ws://localhost:8080}
+      BFF_URL_HTTP: ${BFF_URL_HTTP:-http://localhost:8080}
+    ports:
+      - "3010:80"
+    networks:
+      - event-rule-network
+    restart: unless-stopped
+
+# Created by ek-decision/start.sh (Kafka stack), which must be started first.
+networks:
+  event-rule-network:
+    external: true
+    name: event-rule-network
+
+volumes:
+  # Named volume for Kafka KRaft data — survives container restarts
+  kafka-data:
+

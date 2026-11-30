@@ -50,7 +50,7 @@ export default function CollapsibleBanner({ onNewApplication }) {
         aria-label="Event Rules Application Overview (Collapsed)"
       >
         <div className="di-banner-collapsed-content">
-          <span className="di-banner-sticker di-banner-sticker--compact">Tech Asset</span>
+          <span className="di-banner-sticker di-banner-sticker--compact">Demo</span>
           <span className="di-banner-collapsed-title">
             IBM Decision Intelligence - Event Rules — Real-time stateful decision agents powered by Apache Flink &amp; Kafka.
           </span>
@@ -101,7 +101,7 @@ export default function CollapsibleBanner({ onNewApplication }) {
                 <path d="M28 6H4a2 2 0 00-2 2v16a2 2 0 002 2h24a2 2 0 002-2V8a2 2 0 00-2-2zm0 18H4V8h24v16z"/>
                 <path d="M9 12h14v2H9zm0 5h8v2H9z"/>
               </svg>
-              Tech Asset
+              Demo
             </span>
           </div>
           <h1 className="di-banner-title">

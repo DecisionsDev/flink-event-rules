@@ -2147,7 +2147,7 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
         <div className="di-header-left">
           <div className="di-header-brand">
             <span className="di-header-brand-ibm">IBM</span>
-            <span className="di-header-brand-title">Decision Intelligence - Event Rules (Tech Asset)</span>
+            <span className="di-header-brand-title">Decision Intelligence - Event Rules (Demo)</span>
           </div>
           <div className="di-header-brand">
             <span className="ade-header-sep">/</span>

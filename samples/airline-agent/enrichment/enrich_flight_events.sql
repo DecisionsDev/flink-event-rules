@@ -16,6 +16,7 @@ CREATE TABLE csv_flights (
     origin       STRING,
     destination  STRING,
     duration     STRING,
+    distance     STRING,
     PRIMARY KEY (flightNumber) NOT ENFORCED
 ) WITH (
     'connector' = 'filesystem',

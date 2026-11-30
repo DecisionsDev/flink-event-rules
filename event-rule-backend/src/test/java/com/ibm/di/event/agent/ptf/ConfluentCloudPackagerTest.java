@@ -83,7 +83,8 @@ class ConfluentCloudPackagerTest {
     void bundlesReferenceData() throws Exception {
         ConfluentCloudPackager.Result r = run("airline-agent", null);
 
-        assertTrue(r.bundled().contains("samples/airline-agent/AirlineDecisionService_1.6.0.jar"));
+        // TODO revisit this test to match what is in samples instead of pointing to a specific version of the jar
+        assertTrue(r.bundled().contains("samples/airline-agent/AirlineDecisionService_1.8.1.jar"));
         assertTrue(r.bundled().contains("samples/airline-agent/enrichment/flights.csv"));
         assertEquals(r.bundled().size(), r.bundled().stream().distinct().count());
         for (String resource : r.bundled()) {

@@ -665,14 +665,22 @@ describe('AgentDiagramEditor', () => {
             }}
           />,
         );
+        // The loaded project feeds the linked topic's Event Type selector: that is the observable
+        // sign the asynchronous load has been applied (inside Testing Library's act-aware waitFor).
+        const waitForProjectLoaded = async () => {
+          fireEvent.click(screen.getAllByText('Orders', { selector: '.ade-node-name' })[0].closest('.ade-node'));
+          await waitFor(() => expect(document.querySelector('option[value="AccountEvent"]')).not.toBeNull());
+          selectNode('Order Agent');
+        };
         selectNode('Order Agent');
-        if (afterLoad) await new Promise(r => setTimeout(r, 300));
+        if (afterLoad) await waitForProjectLoaded();
         const jarInput = container.querySelectorAll('input[type="file"]')[0];
         fireEvent.change(jarInput, { target: { files: [new File(['x'], 'new-rules.jar')] } });
         expect(await screen.findByDisplayValue('samples/orders/new-rules.jar')).toBeInTheDocument();
         if (!afterLoad) {
           release();
-          await new Promise(r => setTimeout(r, 300));
+          await waitForProjectLoaded();
+          expect(screen.getByDisplayValue('samples/orders/new-rules.jar')).toBeInTheDocument();
         }
         fireEvent.click(screen.getByRole('button', { name: /close editor/i }));
         expect(onClose).not.toHaveBeenCalled();
@@ -1323,6 +1331,144 @@ describe('AgentDiagramEditor', () => {
 
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('Robustness, read-only mode and keyboard access', () => {
+    const descriptor = {
+      name: 'Orders',
+      flinkJobName: 'orders-job',
+      consumerGroupId: 'orders-group',
+      topics: [{ name: 'orders-in', type: 'Order', label: 'Orders' }],
+      agents: [{
+        agentId: 'order-agent',
+        name: 'Order Agent',
+        entityType: 'Customer',
+        subscriptions: [{ eventType: 'Order', topic: 'orders-in', operation: 'ProcessOrder' }],
+        ruleset: {
+          path: 'samples/orders/rules.jar',
+          operations: [{ operation: 'ProcessOrder', entityField: 'theCustomer', currentEventField: 'theOrder' }],
+        },
+        outputs: [],
+      }],
+    };
+
+    let originalFetch;
+    beforeEach(() => { originalFetch = global.fetch; });
+    afterEach(() => { global.fetch = originalFetch; vi.restoreAllMocks(); });
+
+    test('a descriptor validation error shows the BFF message instead of the error code', async () => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        json: async () => ({
+          error: 'DESCRIPTOR_VALIDATION_ERROR',
+          message: 'Agent order-agent has no entity type',
+          details: ['Agent order-agent has no entity type'],
+        }),
+      });
+      render(<AgentDiagramEditor onClose={vi.fn()} initialFolderName="orders" initialDescriptor={descriptor} />);
+
+      fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('Agent order-agent has no entity type');
+      expect(alert).not.toHaveTextContent('DESCRIPTOR_VALIDATION_ERROR');
+    });
+
+    test('validation details are used when the body has no message', async () => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        json: async () => ({ error: 'DESCRIPTOR_VALIDATION_ERROR', details: ['first problem', 'second problem'] }),
+      });
+      render(<AgentDiagramEditor onClose={vi.fn()} initialFolderName="orders" initialDescriptor={descriptor} />);
+
+      fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('first problem; second problem');
+    });
+
+    test('a deployed (saveDisabled) application is shown read-only', () => {
+      render(<AgentDiagramEditor onClose={vi.fn()} initialFolderName="orders" initialDescriptor={descriptor} saveDisabled />);
+
+      expect(screen.getByText(/shown read-only/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^save$/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /auto layout/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /^clear$/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Add Topic' })).toHaveAttribute('aria-disabled', 'true');
+      expect(document.querySelector('fieldset.ade-fieldset')).toBeDisabled();
+    });
+
+    test('an editable application has no read-only banner and an enabled editing surface', () => {
+      render(<AgentDiagramEditor onClose={vi.fn()} initialFolderName="orders" initialDescriptor={descriptor} />);
+
+      expect(screen.queryByText(/shown read-only/i)).not.toBeInTheDocument();
+      expect(document.querySelector('fieldset.ade-fieldset')).not.toBeDisabled();
+    });
+
+    test('explains why Save is unavailable when there is no folder name', () => {
+      render(<AgentDiagramEditor onClose={vi.fn()} />);
+      fireEvent.change(screen.getByPlaceholderText(/e\.g\. banking-fraud-agent/i), { target: { value: '' } });
+      expect(screen.getByText(/set a folder name to enable saving/i)).toBeInTheDocument();
+    });
+
+    test('a palette item adds its node from the keyboard and selects it', () => {
+      render(<AgentDiagramEditor onClose={vi.fn()} />);
+      expect(screen.getByText('This diagram is empty')).toBeInTheDocument();
+
+      const topic = screen.getByRole('button', { name: 'Add Topic' });
+      expect(topic).toHaveAttribute('tabindex', '0');
+      fireEvent.keyDown(topic, { key: 'Enter' });
+
+      expect(screen.queryByText('This diagram is empty')).not.toBeInTheDocument();
+      expect(document.querySelectorAll('.ade-node').length).toBe(1);
+      expect(document.querySelector('.ade-detail-type-badge--topic')).toBeInTheDocument();
+    });
+
+    test('a palette item adds its node on click', () => {
+      render(<AgentDiagramEditor onClose={vi.fn()} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Add Agent' }));
+      expect(document.querySelectorAll('.ade-node').length).toBe(1);
+      expect(document.querySelector('.ade-detail-type-badge--agent')).toBeInTheDocument();
+    });
+
+    test('clicking a descriptor problem selects the offending agent', () => {
+      render(<AgentDiagramEditor onClose={vi.fn()} initialFolderName="orders" initialDescriptor={descriptor} />);
+
+      // The agent has no Decision Archive Control Topic, which the backend rejects.
+      fireEvent.click(screen.getByRole('button', { name: /problem/i }));
+      const list = screen.getByRole('list', { name: 'Descriptor problems' });
+      fireEvent.click(within(list).getByRole('button', { name: /Archive Control Topic is required/i }));
+
+      expect(document.querySelector('.ade-detail-type-badge--agent')).toBeInTheDocument();
+    });
+
+    test('the unsaved-changes dialog takes focus when it opens', () => {
+      render(<AgentDiagramEditor onClose={vi.fn()} initialFolderName="orders" initialDescriptor={descriptor} />);
+      fireEvent.change(screen.getByDisplayValue('Orders'), { target: { value: 'Changed' } });
+      fireEvent.click(screen.getByRole('button', { name: /close editor/i }));
+
+      const dialog = screen.getByRole('dialog');
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    });
+
+    test('edits made while a save is in flight are still reported as unsaved', async () => {
+      let resolveFetch;
+      global.fetch = vi.fn().mockReturnValue(new Promise((resolve) => { resolveFetch = resolve; }));
+      render(<AgentDiagramEditor onClose={vi.fn()} initialFolderName="orders" initialDescriptor={descriptor} />);
+
+      fireEvent.change(screen.getByDisplayValue('Orders'), { target: { value: 'First' } });
+      fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+      await waitFor(() => expect(global.fetch).toHaveBeenCalled());
+
+      resolveFetch({ ok: true, json: async () => ({ saved: true }) });
+      await waitFor(() => expect(screen.getByText(/✓ Saved/i)).toBeInTheDocument());
+
+      // After the save, a further edit is unsaved again and closing asks for confirmation.
+      fireEvent.change(screen.getByDisplayValue('First'), { target: { value: 'Second' } });
+      fireEvent.click(screen.getByRole('button', { name: /close editor/i }));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
     });
   });
 });

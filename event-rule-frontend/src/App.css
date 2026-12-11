@@ -616,6 +616,64 @@
   color: var(--text-muted);
 }
 
+/* ─── Schedule request changes — changelog section ───────────────────────── */
+.schedule-change-count {
+  margin-left: auto;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-faint);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 2px 8px;
+}
+
+.schedule-change-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+
+.schedule-change-table th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  text-align: left;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.schedule-change-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.schedule-change-table tr:last-child td {
+  border-bottom: none;
+}
+
+.schedule-change-entity-type {
+  margin-left: 6px;
+  font-size: 0.72rem;
+  color: var(--text-faint);
+}
+
+.schedule-change-status {
+  display: inline-block;
+  padding: 1px 9px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
 /* ─── Decision result card — generic rule-engine output ──────────────────── */
 .decision-result-card {
   background: var(--surface);

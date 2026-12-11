@@ -65,31 +65,57 @@ public class ScheduleManager {
 
     // ── Applying requests ─────────────────────────────────────────────────────
 
-    /** Applies the requests in order. */
-    public void apply(List<ScheduleRequest> requests, TimerService timerService) throws Exception {
+    /**
+     * Applies the requests in order.
+     *
+     * @return the changes actually made, in order, for the changelog: a {@code START} or
+     *         {@code UPDATE} request with its new timepoint, and one {@code CANCEL} entry (carrying
+     *         the timepoint it had) per schedule removed by a {@code CANCEL} or {@code CANCELALL}.
+     *         Ignored requests (UPDATE or CANCEL of an unknown id) are not reported.
+     */
+    public List<ScheduleRequest> apply(List<ScheduleRequest> requests, TimerService timerService)
+            throws Exception {
+        List<ScheduleRequest> changes = new ArrayList<>();
         for (ScheduleRequest r : requests) {
             switch (r.getStatus()) {
-                case START     -> start(r, timerService);
-                case UPDATE    -> update(r, timerService);
+                case START     -> {
+                    start(r, timerService);
+                    changes.add(r);
+                }
+                case UPDATE    -> {
+                    ScheduleRequest updated = update(r, timerService);
+                    if (updated != null) changes.add(updated);
+                }
                 case CANCEL    -> {
-                    if (!cancel(r.getId(), timerService)) {
+                    ScheduleRequest cancelled = cancel(r.getId(), timerService);
+                    if (cancelled != null) {
+                        changes.add(asCancelled(cancelled));
+                    } else {
                         LOG.debug("[{}] CANCEL ignored: no schedule with id={}", tag, r.getId());
                     }
                 }
-                case CANCELALL -> cancelAll(timerService);
+                case CANCELALL -> changes.addAll(cancelAll(timerService));
             }
         }
+        return changes;
+    }
+
+    private static ScheduleRequest asCancelled(ScheduleRequest existing) {
+        return new ScheduleRequest(existing.getId(), existing.getDescription(),
+            existing.getTimepoint(), ScheduleRequest.Status.CANCEL);
     }
 
     /**
      * Updates an existing schedule; cancels the previous timer/entry and registers the new timepoint.
      * If no schedule with the given id exists, the request is ignored.
+     *
+     * @return the updated request, or {@code null} when ignored
      */
-    private void update(ScheduleRequest r, TimerService timerService) throws Exception {
+    private ScheduleRequest update(ScheduleRequest r, TimerService timerService) throws Exception {
         ScheduleRequest existing = byId.get(r.getId());
         if (existing == null) {
             LOG.debug("[{}] UPDATE ignored: no schedule with id={}", tag, r.getId());
-            return;
+            return null;
         }
         String description = (r.getDescription() != null && !r.getDescription().isEmpty())
             ? r.getDescription()
@@ -104,6 +130,7 @@ public class ScheduleManager {
         idsByTime.put(ms, updatedList);
         timerService.registerEventTimeTimer(ms);
         LOG.debug("[{}] Schedule updated id={} timepoint={}", tag, updated.getId(), updated.getTimepoint());
+        return updated;
     }
 
     /** Registers the schedule; an existing schedule with the same id is cancelled first. */
@@ -123,11 +150,11 @@ public class ScheduleManager {
      * Removes the schedule with the given id. The Flink timer is deleted only when no other
      * request is registered at the same timepoint.
      *
-     * @return {@code true} if a schedule with this id existed
+     * @return the removed request, or {@code null} if no schedule with this id existed
      */
-    private boolean cancel(String id, TimerService timerService) throws Exception {
+    private ScheduleRequest cancel(String id, TimerService timerService) throws Exception {
         ScheduleRequest existing = byId.get(id);
-        if (existing == null) return false;
+        if (existing == null) return null;
         byId.remove(id);
         long ms = existing.timepointMs();
         List<String> ids = idsByTime.get(ms);
@@ -142,17 +169,24 @@ public class ScheduleManager {
             }
         }
         LOG.debug("[{}] Schedule cancelled id={}", tag, id);
-        return true;
+        return existing;
     }
 
-    /** Cancels every schedule of the current entity. */
-    public void cancelAll(TimerService timerService) throws Exception {
+    /**
+     * Cancels every schedule of the current entity.
+     *
+     * @return one {@code CANCEL} entry per schedule removed, for the changelog
+     */
+    public List<ScheduleRequest> cancelAll(TimerService timerService) throws Exception {
         List<Long> timepoints = new ArrayList<>();
         for (Long ms : idsByTime.keys()) timepoints.add(ms);
         for (Long ms : timepoints) timerService.deleteEventTimeTimer(ms);
+        List<ScheduleRequest> cancelled = new ArrayList<>();
+        for (ScheduleRequest r : byId.values()) cancelled.add(asCancelled(r));
         idsByTime.clear();
         byId.clear();
         LOG.debug("[{}] All schedules cancelled ({} timepoint(s))", tag, timepoints.size());
+        return cancelled;
     }
 
     // ── Firing ────────────────────────────────────────────────────────────────

@@ -176,6 +176,7 @@
   flex: 1;
   overflow: hidden;
   min-height: 0;
+  position: relative; /* anchors the deletion toast */
 }
 
 /* ── Palette panel — matches the style of the left side-panel in dashboard ── */
@@ -193,7 +194,7 @@
 .ade-palette-title {
   font-size: 0.6875rem;
   font-weight: 700;
-  color: var(--text-faint, #9ca3af);
+  color: var(--ade-text-faint, #6f6f6f);
   text-transform: uppercase;
   letter-spacing: 0.07em;
   padding: 12px 12px 4px;
@@ -206,7 +207,7 @@
 .ade-palette-section-label {
   font-size: 0.6875rem;
   font-weight: 600;
-  color: var(--text-faint, #9ca3af);
+  color: var(--ade-text-faint, #6f6f6f);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   padding: 8px 4px 4px;
@@ -265,7 +266,7 @@
 
 .ade-palette-item-hint {
   font-size: 0.6875rem;
-  color: var(--text-faint, #9ca3af);
+  color: var(--ade-text-faint, #6f6f6f);
   margin-top: 1px;
 }
 
@@ -275,6 +276,14 @@
   position: relative;
   overflow: hidden;
   min-width: 0;
+}
+
+/* Visible keyboard focus on palette items, nodes and the splitter */
+.ade-palette-item:focus-visible,
+.ade-splitter:focus-visible,
+.react-flow__node:focus-visible .ade-node {
+  outline: 2px solid var(--accent, #2563eb);
+  outline-offset: 2px;
 }
 
 /* Dashed outline when a draggable is over the canvas */
@@ -343,6 +352,7 @@
   background: var(--border, #e5e7eb);
   cursor: col-resize;
   position: relative;
+  touch-action: none;
   transition: background 0.15s;
 }
 .ade-splitter:hover,
@@ -462,7 +472,7 @@
   text-align: center;
 }
 .ade-detail-empty-icon {
-  color: var(--text-faint, #9ca3af);
+  color: var(--ade-text-faint, #6f6f6f);
   line-height: 1;
 }
 .ade-detail-empty-text {
@@ -472,7 +482,7 @@
 }
 .ade-detail-empty-hint {
   font-size: 0.75rem;
-  color: var(--text-faint, #9ca3af);
+  color: var(--ade-text-faint, #6f6f6f);
   max-width: 22ch;
 }
 
@@ -487,7 +497,7 @@
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--text-faint, #9ca3af);
+  color: var(--ade-text-faint, #6f6f6f);
   margin: 1.25rem 0 0.5rem;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--border-soft, #f0f2f5);
@@ -531,7 +541,7 @@
 /* Hint text below label — smaller, muted */
 .ade-field-hint {
   font-size: 0.6875rem;
-  color: var(--text-faint, #9ca3af);
+  color: var(--ade-text-faint, #6f6f6f);
   margin-bottom: 5px;
   line-height: 1.4;
 }
@@ -558,7 +568,7 @@
   border-right: 1px solid var(--border, #e5e7eb);
   font-size: 0.75rem;
   font-family: 'IBM Plex Mono', 'SF Mono', Consolas, monospace;
-  color: var(--text-faint, #9ca3af);
+  color: var(--ade-text-faint, #6f6f6f);
   white-space: nowrap;
   user-select: none;
 }
@@ -595,6 +605,7 @@
   cursor: pointer;
   transition: box-shadow 0.15s, border-color 0.15s;
   min-width: 180px;
+  max-width: 280px;
   overflow: visible;
 }
 .ade-node:hover {
@@ -657,7 +668,7 @@
 /* Secondary monospace id line */
 .ade-node-id {
   font-size: 0.6875rem;
-  color: var(--text-faint, #9ca3af);
+  color: var(--ade-text-faint, #6f6f6f);
   font-family: 'IBM Plex Mono', 'SF Mono', Consolas, monospace;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -861,7 +872,7 @@
 
 .ade-jar-icon {
   flex-shrink: 0;
-  color: var(--text-faint, #9ca3af);
+  color: var(--ade-text-faint, #6f6f6f);
 }
 .ade-jar-dropzone--set .ade-jar-icon,
 .ade-jar-dropzone--over .ade-jar-icon {
@@ -882,7 +893,7 @@
 .ade-jar-placeholder {
   flex: 1;
   font-size: 0.8125rem;
-  color: var(--text-faint, #9ca3af);
+  color: var(--ade-text-faint, #6f6f6f);
   font-style: italic;
 }
 
@@ -890,7 +901,7 @@
   background: none;
   border: none;
   cursor: pointer;
-  color: var(--text-faint, #9ca3af);
+  color: var(--ade-text-faint, #6f6f6f);
   font-size: 0.875rem;
   padding: 0 2px;
   line-height: 1;
@@ -919,6 +930,32 @@
 }
 .ade-di-fetch-panel .rr-footer-actions .rr-btn--primary {
   flex: 1;
+}
+
+/* ── Connection handles: larger hit area, feedback while linking ─────────────── */
+/* No transform here: React Flow positions handles with their own translate(). */
+.ade-node .react-flow__handle {
+  width: 10px;
+  height: 10px;
+  border: 2px solid #ffffff;
+  transition: box-shadow 0.12s;
+}
+.ade-node .react-flow__handle::after {
+  content: '';
+  position: absolute;
+  inset: -6px;               /* 22px square grab area around the 10px dot */
+  border-radius: 50%;
+}
+.ade-node .react-flow__handle:hover {
+  box-shadow: 0 0 0 4px rgba(15, 98, 254, 0.3);
+}
+/* While a link is dragged: green on a handle that accepts it, red on one that does not */
+.react-flow__handle.connectingto.valid {
+  box-shadow: 0 0 0 5px rgba(25, 128, 56, 0.45);
+}
+.react-flow__handle.connectingto:not(.valid) {
+  box-shadow: 0 0 0 5px rgba(218, 30, 40, 0.45);
+  cursor: not-allowed;
 }
 
 /* ── Override ReactFlow built-in controls (position only, keep Carbon feel) ── */
@@ -997,6 +1034,139 @@
   border-bottom: 1px solid #f1c21b;
   font-size: 0.75rem;
   color: #161616;
+}
+.ade-problem-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: #0043ce;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.ade-problem-link:focus-visible { outline: 2px solid var(--accent, #2563eb); outline-offset: 2px; }
+
+/* Unsaved-changes dot next to the page title */
+.ade-dirty-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 8px;
+  border-radius: 50%;
+  background: #f1c21b;
+  vertical-align: middle;
+}
+
+/* Header save error: wraps and can be read in full instead of one truncated line */
+.ade-header-error {
+  white-space: normal;
+  max-width: 420px;
+  max-height: 2.6em;
+  overflow-y: auto;
+  line-height: 1.3;
+}
+
+/* Read-only banner (application deployed) */
+.ade-readonly-banner {
+  padding: 8px 16px;
+  background: #edf5ff;
+  border-bottom: 1px solid #a6c8ff;
+  color: #161616;
+  font-size: 0.8125rem;
+}
+
+/* Inert while saving or read-only: still readable, not editable */
+.ade-readonly .ade-palette,
+.ade-saving .ade-palette { opacity: 0.55; pointer-events: none; }
+.ade-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.ade-fieldset:disabled .ade-field-input { background: #f4f4f4; color: #525252; }
+
+/* Header hint when Save is unavailable */
+.ade-header-note { font-size: 0.75rem; color: #c6c6c6; margin-right: 8px; }
+
+/* Transient notice with a Restore action (after deleting) */
+.ade-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, 90%);
+  padding: 8px 12px;
+  background: #262626;
+  color: #ffffff;
+  border-radius: var(--radius-sm, 6px);
+  font-size: 0.8125rem;
+  box-shadow: var(--shadow-md, 0 4px 12px rgba(0,0,0,0.2));
+}
+.ade-toast button {
+  background: none;
+  border: 1px solid #8d8d8d;
+  color: #ffffff;
+  border-radius: var(--radius-sm, 6px);
+  padding: 2px 10px;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.ade-toast button:hover { border-color: #ffffff; }
+.ade-toast button:focus-visible { outline: 2px solid #78a9ff; outline-offset: 2px; }
+
+.ade-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Editor crash fallback */
+.ade-error-boundary {
+  padding: 24px;
+  max-width: 560px;
+  margin: 10vh auto;
+  font-size: 0.875rem;
+}
+.ade-error-boundary h2 { margin: 0 0 8px; }
+.ade-error-boundary pre {
+  max-height: 160px;
+  overflow: auto;
+  background: #f4f4f4;
+  padding: 8px;
+  font-size: 0.75rem;
+}
+.ade-error-boundary button { margin-right: 8px; }
+
+/* Narrow viewports: the palette becomes a strip and the detail panel is capped */
+@media (max-width: 1000px) {
+  .ade-palette { width: 56px; }
+  .ade-palette-item { justify-content: center; padding: 7px 4px; }
+  .ade-palette-item-label,
+  .ade-palette-item-hint,
+  .ade-palette-title,
+  .ade-palette-section-label { display: none; }
+  .ade-detail { max-width: 55vw; }
+}
+@media (max-width: 700px) {
+  .ade-body { flex-direction: column; }
+  .ade-palette { width: auto; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border, #e5e7eb); }
+  .ade-palette-section { display: flex; gap: 4px; padding: 4px 8px; }
+  .ade-palette-item { margin-bottom: 0; }
+  .ade-canvas-area { min-height: 240px; }
+  .ade-splitter { display: none; }
+  .ade-detail { width: auto !important; max-width: none; flex: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ade-modal-overlay { animation: none; }
+  .ade-node, .ade-splitter, .ade-palette-item, .ade-node .react-flow__handle { transition: none; }
 }
 
 /* ── Carbon Confirmation Modal (Clear diagram) ────────────────────────── */

@@ -204,10 +204,22 @@ export function useDiagramHistory(initialSnapshot) {
     setFuture(futureRef.current);
   }, []);
 
+  // Record what was saved without touching the live state, so edits made while the save was in
+  // flight stay unsaved (unlike setBaseline, which also resets the live state).
+  const markSaved = useCallback((snapshot) => {
+    savedBaselineRef.current = deepClone(snapshot);
+  }, []);
+
+  // Unsaved changes, without committing a pending debounced edit (safe to poll while typing).
+  const hasUnsavedChanges = useCallback(
+    () => !areSnapshotsEqual(presentRef.current, savedBaselineRef.current, { ignorePositions: true }),
+    [],
+  );
+
   const isDirty = useCallback(() => {
     commitDebounced();
-    return !areSnapshotsEqual(presentRef.current, savedBaselineRef.current, { ignorePositions: true });
-  }, [commitDebounced]);
+    return hasUnsavedChanges();
+  }, [commitDebounced, hasUnsavedChanges]);
 
   // Undo: reverts to the previous snapshot in past stack
   const undo = useCallback(() => {
@@ -263,9 +275,11 @@ export function useDiagramHistory(initialSnapshot) {
     startDrag,
     stopDrag,
     setBaseline,
+    markSaved,
     patchNodes,
     presentRef,
     savedBaselineRef,
     isDirty,
+    hasUnsavedChanges,
   };
 }

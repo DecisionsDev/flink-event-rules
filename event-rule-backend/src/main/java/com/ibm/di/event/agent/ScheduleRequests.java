@@ -42,6 +42,16 @@ public final class ScheduleRequests {
     /** Event type of the events created when a schedule fires. Reserved. */
     public static final String SCHEDULE_EVENT_TYPE = "Schedule";
 
+    /** Event type of the envelopes written to the changelog topic (entity and schedule request changes). */
+    public static final String CHANGELOG_EVENT_TYPE = "entity-changelog";
+
+    /**
+     * Status published on the changelog topic when the schedule of a request fires. It complements
+     * the {@link ScheduleRequest.Status} values {@code START}, {@code UPDATE} and {@code CANCEL};
+     * it is not a valid status for a request returned by a rule.
+     */
+    public static final String FIRED_STATUS = "FIRED";
+
     private ScheduleRequests() {}
 
     /**
@@ -132,6 +142,49 @@ public final class ScheduleRequests {
             }
         }
         return new ScheduleRequest(id, description, timepoint, status);
+    }
+
+    /**
+     * Builds the changelog envelope that reports a change of a schedule request. The payload is
+     * <pre>
+     * { "entityId": "...", "entityType": "...", "timestamp": 1234567890,
+     *   "scheduleRequest": { "id": "...", "timepoint": "2026-10-18T23:29:16Z", "status": "START" } }
+     * </pre>
+     * where {@code status} is {@code START}, {@code UPDATE}, {@code CANCEL} or {@link #FIRED_STATUS}.
+     * It has no {@code entity} field, which tells it apart from an entity snapshot.
+     *
+     * @param timestamp event time (epoch ms) of the change
+     */
+    public static EventEnvelope buildChangeLogEvent(String id, String timepoint, String status,
+                                                    long timestamp, String entityId,
+                                                    String entityType, String sourceTopic) {
+        ObjectNode request = JsonNodeFactory.instance.objectNode();
+        request.put("id",        id);
+        request.put("timepoint", timepoint);
+        request.put("status",    status);
+
+        ObjectNode payload = JsonNodeFactory.instance.objectNode();
+        payload.put("entityId",   entityId != null ? entityId : "");
+        payload.put("entityType", entityType != null ? entityType : "");
+        payload.put("timestamp",  timestamp);
+        payload.set("scheduleRequest", request);
+
+        return EventEnvelope.from(CHANGELOG_EVENT_TYPE, sourceTopic, timestamp, payload, entityId);
+    }
+
+    /** Changelog envelope for a change returned by {@code ScheduleManager.apply} / {@code ScheduleBook.apply}. */
+    public static EventEnvelope buildChangeLogEvent(ScheduleRequest change, EventEnvelope inbound,
+                                                    String entityType) {
+        return buildChangeLogEvent(change.getId(), change.getTimepoint(), change.getStatus().name(),
+            inbound.getTimestamp(), inbound.getEntityId(), entityType, inbound.getSourceTopic());
+    }
+
+    /** Changelog envelope reporting that the schedule carried by a {@code Schedule} event fired. */
+    public static EventEnvelope buildFiredChangeLogEvent(EventEnvelope scheduleEvent, String entityType) {
+        JsonNode p = scheduleEvent.getPayload();
+        return buildChangeLogEvent(p.path("id").asText(), p.path("timestamp").asText(), FIRED_STATUS,
+            scheduleEvent.getTimestamp(), scheduleEvent.getEntityId(), entityType,
+            scheduleEvent.getSourceTopic());
     }
 
     /**

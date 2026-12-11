@@ -469,4 +469,43 @@ describe('useDiagramHistory', () => {
       expect(result.current.isDirty()).toBe(false);
     });
   });
+  describe('markSaved / hasUnsavedChanges', () => {
+    const base = {
+      nodes: [{ id: 'n1', type: 'topic', position: { x: 0, y: 0 }, data: { label: 'A' } }],
+      edges: [],
+      agentsMeta: { name: 'App' },
+    };
+    const edited = { ...base, agentsMeta: { name: 'Edited' } };
+    const editedAgain = { ...base, agentsMeta: { name: 'Edited again' } };
+
+    test('hasUnsavedChanges reports edits without committing them', () => {
+      const { result } = renderHook(() => useDiagramHistory(base));
+      expect(result.current.hasUnsavedChanges()).toBe(false);
+      act(() => { result.current.pushSnapshot(edited.nodes, edited.edges, edited.agentsMeta); });
+      expect(result.current.hasUnsavedChanges()).toBe(true);
+    });
+
+    test('markSaved moves the baseline but keeps edits made after the saved snapshot unsaved', () => {
+      const { result } = renderHook(() => useDiagramHistory(base));
+      act(() => { result.current.pushSnapshot(edited.nodes, edited.edges, edited.agentsMeta); });
+      const saved = deepClone(edited);
+      // A further edit happens while the save request is in flight.
+      act(() => { result.current.pushSnapshot(editedAgain.nodes, editedAgain.edges, editedAgain.agentsMeta); });
+
+      result.current.markSaved(saved);
+
+      expect(result.current.hasUnsavedChanges()).toBe(true);
+      expect(result.current.canUndo).toBe(true);
+    });
+
+    test('markSaved of the current state leaves nothing unsaved and keeps undo history', () => {
+      const { result } = renderHook(() => useDiagramHistory(base));
+      act(() => { result.current.pushSnapshot(edited.nodes, edited.edges, edited.agentsMeta); });
+
+      result.current.markSaved(deepClone(edited));
+
+      expect(result.current.hasUnsavedChanges()).toBe(false);
+      expect(result.current.canUndo).toBe(true);
+    });
+  });
 });

@@ -800,6 +800,27 @@ A decision operation such as `HandleSchedule` receives the `Schedule` event unde
 `currentEventField` and the entity under `entityField`, like any other operation, and can update
 the entity, emit outbound events, or return further `ScheduleRequest` objects.
 
+#### Changelog
+
+When the agent has a `stateConfig.changeLogTopic`, schedule request changes are published on that
+topic next to the entity snapshots. The envelope `eventType` is `entity-changelog`, the Kafka key is the
+entity id, and the payload carries a `scheduleRequest` object instead of an `entity`:
+
+```json
+{ "entityId": "A1", "entityType": "Order", "timestamp": 1760830156000,
+  "scheduleRequest": { "id": "reminder-1", "timepoint": "2026-10-18T23:29:16Z", "status": "START" } }
+```
+
+| `scheduleRequest.status` | Published when                                                                                  |
+|--------------------------|-------------------------------------------------------------------------------------------------|
+| `START`                  | A schedule is created. `timepoint` is the new time.                                             |
+| `UPDATE`                 | An existing schedule is moved. `timepoint` is the new time.                                     |
+| `CANCEL`                 | A schedule is removed by `CANCEL`, `CANCELALL` or an entity reset (one event per schedule). `timepoint` is the time it had. |
+| `FIRED`                  | The schedule fired and its `Schedule` event is about to be processed. `timepoint` is the fired time; `timestamp` is the same time. |
+
+`UPDATE` or `CANCEL` of an unknown id is ignored and not published. Consumers tell a schedule
+request change from an entity snapshot by the presence of `scheduleRequest` (versus `entity`).
+
 #### Part 1 — handling `ScheduleRequest` results
 
 After the rule engine returns, `StatefulAgentProcessor` reads `scheduleRequestsField` from the result and
@@ -1619,7 +1640,7 @@ Key points:
 | `stateConfig.ttl`                          | No                  | How long to retain entity state after last event (e.g. `"30d"`, `"24h"`). Default: no TTL (state retained indefinitely). |
 | `stateConfig.backend`                      | No                  | Preferred state backend hint: `"rocksdb"` or `"heap"`. Informational — actual backend is determined by the Flink job configuration. |
 | `stateConfig.checkpointInterval`           | No                  | Preferred checkpoint interval hint (same format as `ttl`, e.g. `"1m"`). Informational — the global `CHECKPOINT_INTERVAL_MS` env var always takes precedence. |
-| `stateConfig.changeLogTopic`               | No                  | Kafka topic name for entity-state change events. When set, the Flink job publishes a side-output record to this topic every time the rule engine returns a non-null, updated entity. Each record is a JSON object: `{ "entityId": "...", "entityType": "...", "timestamp": <epoch-ms>, "entity": { ... } }`. The Kafka record key is the entity ID (UTF-8). When absent or blank, no changelog is published. See [§10](#10-best-practices). |
+| `stateConfig.changeLogTopic`               | No                  | Kafka topic name for entity-state change events. When set, the Flink job publishes a side-output record to this topic every time the rule engine returns a non-null, updated entity. Each record is a JSON object: `{ "entityId": "...", "entityType": "...", "timestamp": <epoch-ms>, "entity": { ... } }`. The same topic also carries schedule request changes (`START`, `UPDATE`, `CANCEL`, `FIRED`) as `{ "entityId": "...", "entityType": "...", "timestamp": <epoch-ms>, "scheduleRequest": { "id": "...", "timepoint": "...", "status": "..." } }` (see [§7.4](#74-scheduling)). The Kafka record key is the entity ID (UTF-8). When absent or blank, no changelog is published. See [§10](#10-best-practices). |
 | `ruleset.operations[].scheduleRequestsField` | No               | JSON name of the Decision Service result attribute carrying the list of `ScheduleRequest` objects returned by the rule. Omit to disable scheduling for the operation. See [§7.4](#74-scheduling). |
 | `subscriptions[]` with `eventType: "Schedule"` | No             | Declares the event synthesised when a schedule fires. Must have **no** `topic` (no Kafka source is created) and needs no `horizon`. See [§7.4](#74-scheduling). |
 

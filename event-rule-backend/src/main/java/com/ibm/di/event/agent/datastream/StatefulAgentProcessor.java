@@ -644,7 +644,9 @@ public class StatefulAgentProcessor
         if (isEntityResetEvent(event)) {
             agentStateHandle.clear();
             // A reset entity must not receive Schedule events registered before the reset.
-            if (scheduleManager != null) scheduleManager.cancelAll(ctx.timerService());
+            if (scheduleManager != null) {
+                emitScheduleChanges(scheduleManager.cancelAll(ctx.timerService()), event, ctx);
+            }
             LOG.info("[{}] Entity state cleared for entityId={}", agentTag(), event.getEntityId());
             return;
         }
@@ -729,7 +731,7 @@ public class StatefulAgentProcessor
             }
 
             // ── Step 9: apply schedule requests returned by the rules ────────
-            processScheduleRequests(ruleResult, operation, ctx);
+            processScheduleRequests(ruleResult, operation, event, ctx);
         }
 
         // ── Step 10: update event history  ────────────
@@ -817,7 +819,7 @@ public class StatefulAgentProcessor
      * to the entity's timers. Invalid requests are logged and skipped.
      */
     private void processScheduleRequests(JsonNode ruleResult, String operation,
-                                       ReadOnlyContext ctx) throws Exception {
+                                       EventEnvelope event, ReadOnlyContext ctx) throws Exception {
         if (scheduleManager == null || ruleResult == null) return;
         RulesetConfig.OperationConfig opConfig = descriptor.getRuleset().findOperation(operation);
         String field = opConfig != null ? opConfig.scheduleRequestsField() : null;
@@ -826,7 +828,26 @@ public class StatefulAgentProcessor
         List<ScheduleRequest> requests =
             ScheduleRequests.parseRequests(ruleResult.get(field), agentTag());
         if (!requests.isEmpty()) {
-            scheduleManager.apply(requests, ctx.timerService());
+            emitScheduleChanges(scheduleManager.apply(requests, ctx.timerService()), event, ctx);
+        }
+    }
+
+    /** True when schedule request changes are published on the changelog topic. */
+    private boolean publishesScheduleChanges() {
+        return descriptor.getStateConfig() != null && descriptor.getStateConfig().hasChangeLogTopic();
+    }
+
+    /**
+     * Publishes the schedule request changes (start, update, cancel) on the changelog side-output.
+     *
+     * @param inbound the event whose processing caused the changes
+     */
+    private void emitScheduleChanges(List<ScheduleRequest> changes, EventEnvelope inbound,
+                                     ReadOnlyContext ctx) {
+        if (!publishesScheduleChanges()) return;
+        for (ScheduleRequest change : changes) {
+            ctx.output(changelogTag,
+                ScheduleRequests.buildChangeLogEvent(change, inbound, descriptor.getEntityType()));
         }
     }
 
@@ -846,6 +867,10 @@ public class StatefulAgentProcessor
             ctx.timerService().deleteEventTimeTimer(timestamp);
         }
         for (EventEnvelope event : events) {
+            if (publishesScheduleChanges()) {
+                ctx.output(changelogTag,
+                    ScheduleRequests.buildFiredChangeLogEvent(event, descriptor.getEntityType()));
+            }
             processElement(event, ctx, out);
         }
     }

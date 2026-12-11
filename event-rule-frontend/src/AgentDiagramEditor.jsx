@@ -12,12 +12,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { API_URL } from './config.js';
 import { exploreDecisionServiceProject, buildVocabOptions } from './decisionServiceProject';
-import { useDiagramHistory, deepClone } from './useDiagramHistory';
+import { useDiagramHistory, deepClone, areSnapshotsEqual } from './useDiagramHistory';
 import {
   buildDiagramDescriptor,
   descriptorToDiagram,
   layoutNodes,
   validateDescriptor,
+  validateDiagram,
+  isTimeLimit,
   opInHandle,
   opOutHandle,
   HISTORY_IN_HANDLE,
@@ -39,7 +41,7 @@ import {
   Position,
   Background,
   BackgroundVariant,
-  Controls,
+  MiniMap,
   MarkerType,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -253,36 +255,6 @@ function AgentNode({ id, data, selected }) {
           </div>
         </div>
 
-        {/* Subscription rows with per-row target handles */}
-        {(data.subscriptionHandles || []).map((sh, i) => (
-          <div key={sh.id} className="ade-node-row">
-            <span className="ade-node-row-label">{sh.label}</span>
-            <span className="ade-node-row-badge">sub</span>
-            <Handle
-              type="target"
-              position={Position.Left}
-              id={sh.id}
-              style={{ top: 74 + i * 28, background: '#0f62fe' }}
-            />
-          </div>
-        ))}
-
-        {/* Outbound rows with per-row source handles */}
-        {(data.outboundHandles || []).map((oh, i) => (
-          <div key={oh.id} className="ade-node-row">
-            <span className="ade-node-row-label">{oh.label}</span>
-            <span className="ade-node-row-badge">out</span>
-            <Handle
-              type="source"
-              position={Position.Right}
-              id={oh.id}
-              style={{
-                top: 74 + (data.subscriptionHandles?.length || 0) * 28 + i * 28,
-                background: '#198038',
-              }}
-            />
-          </div>
-        ))}
       </div>
 
       {/* Entity related-link comes from below — the only connection point on the Agent object */}
@@ -332,7 +304,7 @@ function OutboundNode({ data, selected }) {
         type="target"
         position={Position.Left}
         id="outbound-in"
-        style={{ background: '#9e1da8' }}
+        style={{ background: '#9f1853' }}
       />
     </div>
   );
@@ -347,8 +319,12 @@ const NODE_TYPES = {
 
 // ─── Connection validation & edge style helpers ─────────────────────────────
 
-/** Only allow the three authorised connection patterns. */
-function isConnectionValid(connection, nodes) {
+/**
+ * Only allow the three authorised connection patterns, and refuse the ones the descriptor
+ * cannot represent: a second Entity on an Agent, or a second Topic on one operation (an
+ * operation processes exactly one event type).
+ */
+function isConnectionValid(connection, nodes, edges = []) {
   const src = nodes.find(n => n.id === connection.source);
   const tgt = nodes.find(n => n.id === connection.target);
   if (!src || !tgt || src.id === tgt.id) return false;
@@ -356,12 +332,15 @@ function isConnectionValid(connection, nodes) {
   // A Topic subscribes to an operation: it can only target an operation sub node
   // (op-in handle) inside the agent, never the agent itself.
   if (s === 'topic') {
-    return t === 'agent' &&
-      (!!connection.targetHandle?.startsWith('op-in:') || connection.targetHandle === HISTORY_IN_HANDLE);
+    if (t !== 'agent') return false;
+    if (connection.targetHandle === HISTORY_IN_HANDLE) return true;
+    if (!connection.targetHandle?.startsWith('op-in:')) return false;
+    return !edges.some(e => e.target === tgt.id && e.targetHandle === connection.targetHandle);
   }
-  // Operation sub node left handles accept Topics only
+  // An Entity relates to its Agent through the single entity handle, once.
   if (s === 'entity') {
-    return t === 'agent' && connection.targetHandle === 'agent-entity-in';
+    if (t !== 'agent' || connection.targetHandle !== 'agent-entity-in') return false;
+    return !edges.some(e => e.target === tgt.id && nodes.find(n => n.id === e.source)?.type === 'entity');
   }
   // Outputs come from an operation
   if (s === 'agent') {
@@ -513,6 +492,39 @@ function LabeledEdge({
 }
 
 const EDGE_TYPES = { labeled: LabeledEdge };
+const CONNECTION_LINE_STYLE = { stroke: 'var(--accent, #2563eb)', strokeWidth: 2 };
+const DEFAULT_EDGE_OPTIONS = { type: 'labeled' };
+const PRO_OPTIONS = { hideAttribution: true };
+const MINIMAP_MIN_NODES = 6;
+const MINIMAP_COLORS = { topic: '#0f62fe', agent: '#198038', entity: '#6929c4', outbound: '#9f1853' };
+const minimapNodeColor = (n) => MINIMAP_COLORS[n.type] || '#8d8d8d';
+
+/** Message of a BFF error body: the readable message, then the validation details, then the code. */
+function errorText(body, status) {
+  const details = Array.isArray(body?.details) && body.details.length ? body.details.join('; ') : '';
+  return body?.message || details || body?.error || body?.detail || `HTTP ${status}`;
+}
+
+/** Keeps the previous value while `equal(previous, next)` holds, so memos downstream do not re-run. */
+function useStableBy(value, equal) {
+  const ref = useRef(value);
+  if (ref.current !== value && !equal(ref.current, value)) ref.current = value;
+  return ref.current;
+}
+// Same content ignoring position, selection and measured size.
+const sameNodeContent = (a, b) => areSnapshotsEqual(
+  { nodes: a, edges: [], agentsMeta: {} }, { nodes: b, edges: [], agentsMeta: {} }, { ignorePositions: true },
+);
+const sameEdgeContent = (a, b) => areSnapshotsEqual(
+  { nodes: [], edges: a, agentsMeta: {} }, { nodes: [], edges: b, agentsMeta: {} }, { ignorePositions: true },
+);
+
+/** The Agent node a descriptor problem ("Agent 'id': ...") is about, so it can be clicked through to. */
+function nodeIdForProblem(message, nodes) {
+  const id = /^Agent '([^']*)'/.exec(message)?.[1];
+  if (!id) return undefined;
+  return nodes.find(n => n.type === 'agent' && (n.data?.agentId === id || n.data?.label === id))?.id;
+}
 
 
 // ─── Palette items ──────────────────────────────────────────────────────────
@@ -523,17 +535,30 @@ const PALETTE_NODES = [
   { type: 'outbound',     ...NODE_TYPES_META.outbound },
 ];
 
-function PaletteItem({ type, label, hint, abbr }) {
+function PaletteItem({ type, label, hint, abbr, onAdd, disabled }) {
   const onDragStart = (e) => {
     e.dataTransfer.effectAllowed = 'copy';
     e.dataTransfer.setData('application/ade-type', type);
   };
+  // Dragging needs a pointer: Enter / Space (or a click) adds the node at the centre of the canvas.
+  const onKeyDown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (!disabled) onAdd?.(type);
+    }
+  };
   return (
     <div
       className={`ade-palette-item ade-palette-item--${type}`}
-      draggable
+      draggable={!disabled}
       onDragStart={onDragStart}
-      title={hint || label}
+      onClick={() => { if (!disabled) onAdd?.(type); }}
+      onKeyDown={onKeyDown}
+      role="button"
+      tabIndex={disabled ? -1 : 0}
+      aria-disabled={disabled || undefined}
+      aria-label={`Add ${label}`}
+      title={`${hint || label} — drag onto the canvas, or press Enter to add`}
     >
       <div className="ade-palette-item-icon">{abbr}</div>
       <div>
@@ -567,11 +592,7 @@ function ApplicationPropertiesEditor({ meta, onUpdate }) {
   const set = (key, val) => onUpdate({ ...meta, [key]: val });
 
   const field = (key, label, opts = {}) => (
-    <div className="ade-field-group" key={key}>
-      <label className="ade-field-label">{label}</label>
-      {opts.hint && (
-        <div className="ade-field-hint">{opts.hint}</div>
-      )}
+    <Field key={key} label={label} hint={opts.hint}>
       {opts.prefix ? (
         <div className="ade-field-prefix-wrap">
           <span className="ade-field-prefix">{opts.prefix}</span>
@@ -602,14 +623,13 @@ function ApplicationPropertiesEditor({ meta, onUpdate }) {
           spellCheck={false}
         />
       )}
-    </div>
+    </Field>
   );
 
   return (
     <>
       <div className="ade-field-section-title">Event Rule Application</div>
-      <div className="ade-field-group">
-        <label className="ade-field-label">Name</label>
+      <Field label="Name">
         <input
           className="ade-field-input"
           type="text"
@@ -620,7 +640,7 @@ function ApplicationPropertiesEditor({ meta, onUpdate }) {
           placeholder="e.g. Banking Fraud Detection Agent"
           spellCheck={false}
         />
-      </div>
+      </Field>
       {field('folderName', 'Folder name', {
         prefix: 'samples/',
         placeholder: 'e.g. banking-fraud-agent',
@@ -630,9 +650,7 @@ function ApplicationPropertiesEditor({ meta, onUpdate }) {
       <div className="ade-field-section-title">Flink Job</div>
       {field('flinkJobName',    'Flink Job Name',  { placeholder: 'e.g. banking-fraud-job', hint: 'Displayed in the Flink dashboard. Defaults to Name if left blank.' })}
       {field('consumerGroupId', 'Consumer Group',  { placeholder: 'e.g. event-rule-bff-my-agent', hint: 'Kafka consumer group ID used by the BFF.' })}
-      <div className="ade-field-group">
-        <label className="ade-field-label">Job Parallelism</label>
-        <div className="ade-field-hint">Flink job-level parallelism. Blank or 0 = FLINK_PARALLELISM environment setting.</div>
+      <Field label="Job Parallelism" hint="Flink job-level parallelism. Blank or 0 = FLINK_PARALLELISM environment setting.">
         <input
           className="ade-field-input"
           type="number"
@@ -641,7 +659,7 @@ function ApplicationPropertiesEditor({ meta, onUpdate }) {
           value={meta.parallelism ?? ''}
           onChange={e => set('parallelism', e.target.value === '' ? '' : Number(e.target.value))}
         />
-      </div>
+      </Field>
 
     </>
   );
@@ -653,6 +671,7 @@ const PROJECT_DIR = 'di-project';
 
 // ─── Archive file picker field (click-to-browse + drop zone) ────────────────
 function ArchiveFileField({ label, hint, ext, accept, value, onChange, pathPlaceholder }) {
+  const uid = useId();
   const inputRef = useRef(null);
   const [over, setOver] = useState(false);
 
@@ -680,14 +699,16 @@ function ArchiveFileField({ label, hint, ext, accept, value, onChange, pathPlace
   const basename = value ? value.split('/').pop() : '';
 
   return (
-    <div className="ade-field-group">
-      <label className="ade-field-label">{label}</label>
+    <div className="ade-field-group" role="group" aria-labelledby={`${uid}-label`}>
+      <span className="ade-field-label" id={`${uid}-label`}>{label}</span>
       {hint && <div className="ade-field-hint">{hint}</div>}
       {/* Hidden native file input — validation done on select */}
       <input
         ref={inputRef}
         type="file"
         accept={accept}
+        tabIndex={-1}
+        aria-hidden="true"
         style={{ display: 'none' }}
         onChange={e => { handleFile(e.target.files?.[0]); e.target.value = ''; }}
       />
@@ -713,8 +734,10 @@ function ArchiveFileField({ label, hint, ext, accept, value, onChange, pathPlace
         )}
         {value && (
           <button
+            type="button"
             className="ade-jar-clear"
             title={`Clear ${label} selection`}
+            aria-label={`Clear ${label} selection`}
             onClick={e => { e.stopPropagation(); onChange(''); }}
           >
             ✕
@@ -726,6 +749,7 @@ function ArchiveFileField({ label, hint, ext, accept, value, onChange, pathPlace
       <input
         className="ade-field-input"
         type="text"
+        aria-labelledby={`${uid}-label`}
         value={value}
         onChange={e => onChange(e.target.value)}
         placeholder={pathPlaceholder}
@@ -791,9 +815,7 @@ function OperationEditor({ operation, config, onChange, onRename, onDelete }) {
   const set = (key, val) => onChange({ ...cfg, [key]: val });
 
   const textField = (key, label, placeholder, hint, kind = 'field') => (
-    <div className="ade-field-group" key={key}>
-      <label className="ade-field-label">{label}</label>
-      {hint && <div className="ade-field-hint">{hint}</div>}
+    <Field key={key} label={label} hint={hint}>
       <ComboInput
         kind={kind}
         operation={operation}
@@ -802,7 +824,7 @@ function OperationEditor({ operation, config, onChange, onRename, onDelete }) {
         onChange={e => set(key, e.target.value)}
         placeholder={placeholder}
       />
-    </div>
+    </Field>
   );
 
   // Editable list of { a, b } pairs (history: eventType/field)
@@ -828,8 +850,10 @@ function OperationEditor({ operation, config, onChange, onRename, onDelete }) {
             onChange={e => set(key, cfg[key].map((x, j) => j === i ? { ...x, [keyB]: e.target.value } : x))}
           />
           <button
+            type="button"
             className="ade-pair-remove"
             title="Remove"
+            aria-label={`Remove ${title} row ${i + 1}`}
             onClick={() => set(key, cfg[key].filter((_, j) => j !== i))}
           >
             ✕
@@ -837,6 +861,7 @@ function OperationEditor({ operation, config, onChange, onRename, onDelete }) {
         </div>
       ))}
       <button
+        type="button"
         className="ade-pair-add"
         onClick={() => set(key, [...cfg[key], { [keyA]: '', [keyB]: '' }])}
       >
@@ -847,16 +872,14 @@ function OperationEditor({ operation, config, onChange, onRename, onDelete }) {
 
   return (
     <>
-      <div className="ade-field-group">
-        <label className="ade-field-label">Decision Operation</label>
-        <div className="ade-field-hint">Name of the Decision Service operation used to process this event.</div>
+      <Field label="Decision Operation" hint="Name of the Decision Service operation used to process this event.">
         <CommitInput
           aria-label="Operation name"
           value={operation}
           onCommit={name => { if (name.trim()) onRename(name.trim()); }}
         />
-        <button className="ade-pair-add" onClick={onDelete}>Delete operation</button>
-      </div>
+      </Field>
+      <button type="button" className="ade-pair-add" onClick={onDelete}>Delete operation</button>
       <div className="ade-field-section-title">Input</div>
       {textField('entityField', 'Entity Field (required)', 'e.g. theAccount', 'Operation parameter that receives the entity.')}
       {textField('currentEventField', 'Event Field (required)', 'e.g. theTransaction', 'Operation parameter that receives the event being processed.')}
@@ -874,18 +897,15 @@ function OutboundLinkEditor({ operation, outboundLabel, eventType = '', data, on
   const resolvedEventType = eventType || d.eventType || '';
   return (
     <>
-      <div className="ade-field-group">
-        <label className="ade-field-label">Link</label>
+      <Field label="Link">
         <input
           className="ade-field-input"
           type="text"
           value={`${operation} → ${outboundLabel}`}
           readOnly
         />
-      </div>
-      <div className="ade-field-group">
-        <label className="ade-field-label">Field</label>
-        <div className="ade-field-hint">Output decision operation parameter that holds the generated events.</div>
+      </Field>
+      <Field label="Field" hint="Output decision operation parameter that holds the generated events.">
         <ComboInput
           kind="output-field"
           operation={operation}
@@ -894,17 +914,15 @@ function OutboundLinkEditor({ operation, outboundLabel, eventType = '', data, on
           onChange={e => set('field', e.target.value)}
           placeholder="e.g. theFraudAlerts"
         />
-      </div>
-      <div className="ade-field-group">
-        <label className="ade-field-label">Event Type</label>
-        <div className="ade-field-hint">Type of events sent to this topic. Derived from the target Outbound event type.</div>
+      </Field>
+      <Field label="Event Type" hint="Type of events sent to this topic. Derived from the target Outbound event type.">
         <input
           className="ade-field-input"
           type="text"
           value={resolvedEventType}
           readOnly
         />
-      </div>
+      </Field>
     </>
   );
 }
@@ -935,16 +953,24 @@ function SubscriptionLinkEditor({
   const num = (v) => (v === '' ? '' : Number(v));
   const resolvedEventType = topicless ? d.eventType : (eventType || d.eventType || '');
 
+  // The count lives in both `value` and `countLimit`; keep them equal and never leave a
+  // count / hybrid horizon without a number (the descriptor would otherwise silently use 100).
+  const count = h.value ?? h.countLimit ?? '';
+  const setCount = (v) => onChange({ ...d, horizon: { ...h, value: v, countLimit: v } });
+  const setHorizonType = (type) => {
+    const needsCount = type === 'count' || type === 'hybrid';
+    const n = count === '' && needsCount ? 100 : count;
+    onChange({ ...d, horizon: { ...h, type, ...(needsCount ? { value: n, countLimit: n } : {}) } });
+  };
+
   return (
     <>
       {!topicless && (
-        <div className="ade-field-group">
-          <label className="ade-field-label">Subscription</label>
+        <Field label="Subscription">
           <input className="ade-field-input" type="text" value={`${topicName} → ${agentLabel}`} readOnly />
-        </div>
+        </Field>
       )}
-      <div className="ade-field-group">
-        <label className="ade-field-label">Event Type</label>
+      <Field label="Event Type" hint={!topicless ? 'Derived from the subscribed Topic event type.' : undefined}>
         <input
           className="ade-field-input"
           type="text"
@@ -954,10 +980,8 @@ function SubscriptionLinkEditor({
           placeholder="e.g. Schedule"
           spellCheck={false}
         />
-        {!topicless && <div className="ade-field-hint">Derived from the subscribed Topic event type.</div>}
-      </div>
-      <div className="ade-field-group">
-        <label className="ade-field-label">Decision Operation</label>
+      </Field>
+      <Field label="Decision Operation">
         {topicless ? (
           <select className="ade-field-input" value={d.operation || ''} onChange={e => set('operation', e.target.value)}>
             <option value="">(history only)</option>
@@ -966,7 +990,7 @@ function SubscriptionLinkEditor({
         ) : (
           <input className="ade-field-input" type="text" value={d.operation || '(history only)'} readOnly />
         )}
-      </div>
+      </Field>
       <TextField
         label="Entity Key Extractor"
         hint="JSONPath of the entity key; overrides the agent-level extractor. Required here when the agent has none; blank inherits the agent's."
@@ -976,45 +1000,31 @@ function SubscriptionLinkEditor({
       />
 
       <div className="ade-field-section-title">Horizon</div>
-      <div className="ade-field-group">
-        <label className="ade-field-label">Type</label>
+      <Field label="Type">
         <select
           className="ade-field-input"
           value={h.type}
-          onChange={e => setH('type', e.target.value)}
+          onChange={e => setHorizonType(e.target.value)}
         >
           {HORIZON_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
         </select>
-      </div>
-      {h.type === 'count' && (
-        <div className="ade-field-group">
-          <label className="ade-field-label">Value</label>
-          <div className="ade-field-hint">Number of events kept (0 disables history).</div>
+      </Field>
+      {(h.type === 'count' || h.type === 'hybrid') && (
+        <Field
+          label={h.type === 'count' ? 'Value' : 'Count Limit'}
+          hint={h.type === 'count' ? 'Number of events kept (0 disables history).' : undefined}
+        >
           <input
             className="ade-field-input"
             type="number"
             min="0"
-            value={h.value ?? ''}
-            onChange={e => setH('value', num(e.target.value))}
+            value={count}
+            onChange={e => setCount(num(e.target.value))}
           />
-        </div>
-      )}
-      {h.type === 'hybrid' && (
-        <div className="ade-field-group">
-          <label className="ade-field-label">Count Limit</label>
-          <input
-            className="ade-field-input"
-            type="number"
-            min="0"
-            value={h.countLimit ?? ''}
-            onChange={e => setH('countLimit', num(e.target.value))}
-          />
-        </div>
+        </Field>
       )}
       {(h.type === 'time' || h.type === 'hybrid') && (
-        <div className="ade-field-group">
-          <label className="ade-field-label">Time Limit</label>
-          <div className="ade-field-hint">Units: s, mn, h, d, m (months). e.g. 24h, 30d.</div>
+        <Field label="Time Limit" hint="A number followed by s, mn, h, d or m (months), with no space. e.g. 24h, 30d.">
           <input
             className="ade-field-input"
             type="text"
@@ -1022,11 +1032,11 @@ function SubscriptionLinkEditor({
             onChange={e => setH('timeLimit', e.target.value)}
             placeholder="e.g. 30d"
             spellCheck={false}
+            aria-invalid={h.timeLimit ? !isTimeLimit(h.timeLimit) : undefined}
           />
-        </div>
+        </Field>
       )}
-      <div className="ade-field-group">
-        <label className="ade-field-label">Description</label>
+      <Field label="Description">
         <textarea
           className="ade-field-input ade-field-textarea"
           rows={2}
@@ -1034,7 +1044,7 @@ function SubscriptionLinkEditor({
           onChange={e => setH('description', e.target.value)}
           placeholder="e.g. Keep the last 100 events"
         />
-      </div>
+      </Field>
 
       {!topicless && (
         <>
@@ -1094,6 +1104,8 @@ function DetailEditor({ node, onUpdate, agentsMeta, onMetaUpdate, selectedOperat
       ...(type === 'topic' && { implicit: false }),
       // The Agent ID follows the Name until it has been edited by hand.
       ...(type === 'agent' && key === 'label' && (data.agentId || '') === slugifyAgentId(data.label) && { agentId: slugifyAgentId(val) }),
+      // The Entity Type follows the Name if entityType is empty or still matching label
+      ...(type === 'entity' && key === 'label' && (!data.entityType || data.entityType === data.label || data.entityType === 'New Entity') && { entityType: val }),
     };
     // The archive control topic is derived from the Agent ID while it is empty or still the derived default.
     if (type === 'agent' && next.agentId !== data.agentId
@@ -1159,11 +1171,7 @@ function DetailEditor({ node, onUpdate, agentsMeta, onMetaUpdate, selectedOperat
   };
 
   const field = (key, label, opts = {}) => (
-    <div className="ade-field-group" key={key}>
-      <label className="ade-field-label">{label}</label>
-      {opts.hint && (
-        <div className="ade-field-hint">{opts.hint}</div>
-      )}
+    <Field key={key} label={label} hint={opts.hint}>
       {opts.multiline ? (
         <textarea
           className="ade-field-input ade-field-textarea"
@@ -1181,7 +1189,7 @@ function DetailEditor({ node, onUpdate, agentsMeta, onMetaUpdate, selectedOperat
           placeholder={opts.placeholder || ''}
         />
       )}
-    </div>
+    </Field>
   );
 
   return (
@@ -1221,9 +1229,7 @@ function DetailEditor({ node, onUpdate, agentsMeta, onMetaUpdate, selectedOperat
           {field('label',       'Name',        { placeholder: 'e.g. OrderAgent' })}
           {field('agentId',     'Agent ID',    { placeholder: 'e.g. order-agent' })}
           {field('description', 'Description', { multiline: true })}
-          <div className="ade-field-group">
-            <label className="ade-field-label">Entity Type</label>
-            <div className="ade-field-hint">Inferred from the Entity linked to this agent.</div>
+          <Field label="Entity Type" hint="Inferred from the Entity linked to this agent.">
             <input
               className="ade-field-input"
               type="text"
@@ -1232,7 +1238,7 @@ function DetailEditor({ node, onUpdate, agentsMeta, onMetaUpdate, selectedOperat
               placeholder="(no entity linked)"
               readOnly
             />
-          </div>
+          </Field>
           <TextField
             label="Entity Key Extractor"
             hint="JSONPath of the entity key in each event, e.g. $.accountId. Subscriptions may override it."
@@ -1299,6 +1305,7 @@ function DetailEditor({ node, onUpdate, agentsMeta, onMetaUpdate, selectedOperat
             <div className="ade-op-chip" key={op}>
               {op}
               <button
+                type="button"
                 className="ade-op-chip-remove"
                 title={`Remove operation ${op}`}
                 aria-label={`Remove operation ${op}`}
@@ -1334,6 +1341,7 @@ function DetailEditor({ node, onUpdate, agentsMeta, onMetaUpdate, selectedOperat
               <div className="ade-card-header">
                 <span>{sub.eventType || 'Subscription'}</span>
                 <button
+                  type="button"
                   className="ade-pair-remove"
                   title="Remove subscription"
                   aria-label={`Remove subscription ${i + 1}`}
@@ -1351,6 +1359,7 @@ function DetailEditor({ node, onUpdate, agentsMeta, onMetaUpdate, selectedOperat
             </div>
           ))}
           <button
+            type="button"
             className="ade-pair-add"
             onClick={() => set('topiclessSubscriptions', [
               ...(data.topiclessSubscriptions || []),
@@ -1398,7 +1407,7 @@ const DEFAULT_APPLICATION_FOLDER = 'my-application';
 
 // ─── Inner editor — needs to be inside ReactFlowProvider ───────────────────
 // Receives callbacks from the outer shell to update nodes/selection.
-function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null, saveDisabled = false }) {
+function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null, saveDisabled = false, draftRef = null }) {
   // An existing descriptor is converted once, when the editor opens.
   const initial = useMemo(
     () => (initialDescriptor ? loadDiagram(initialDescriptor) : null),
@@ -1414,6 +1423,18 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
   const [saveError, setSaveError] = useState(null);
   const saveResetTimer = useRef(null);
   useEffect(() => () => clearTimeout(saveResetTimer.current), []);
+  // Read-only (application deployed) and saving both freeze every edit; viewing still works.
+  const readOnly = saveDisabled;
+  const locked = readOnly || saveState === 'saving';
+  // A transient notice with an undo action (after a deletion).
+  const [notice, setNotice] = useState(null);
+  const noticeTimer = useRef(null);
+  useEffect(() => () => clearTimeout(noticeTimer.current), []);
+  const notify = useCallback((message) => {
+    clearTimeout(noticeTimer.current);
+    setNotice({ message });
+    noticeTimer.current = setTimeout(() => setNotice(null), 7000);
+  }, []);
   const [showClearModal, setShowClearModal] = useState(false);
   const [showCloseConfirmModal, setShowCloseConfirmModal] = useState(false);
 
@@ -1440,10 +1461,11 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
     commitDebounced,
     startDrag,
     stopDrag,
-    setBaseline,
     patchNodes,
+    markSaved,
     presentRef,
     isDirty,
+    hasUnsavedChanges,
   } = useDiagramHistory({
     nodes: initial?.nodes || [],
     edges: initial?.edges || [],
@@ -1543,10 +1565,35 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const bodyRef = useRef(null);
+  const canvasRef = useRef(null);
   const splitterDragging = useRef(false);
-  const { screenToFlowPosition, zoomIn, zoomOut, fitView, getZoom, getNodes } = useReactFlow();
+  const { screenToFlowPosition, zoomIn, zoomOut, fitView, getNodes } = useReactFlow();
+
+  // The live history snapshot stays readable by the error boundary, to recover unsaved work.
+  useEffect(() => {
+    if (draftRef) draftRef.current = presentRef;
+  }, [draftRef, presentRef]);
+
+  // Closing or reloading the page with unsaved edits asks first.
+  useEffect(() => {
+    const warn = (e) => {
+      if (!hasUnsavedChanges()) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [hasUnsavedChanges]);
+
+  // Unsaved-changes indicator; recomputed once edits (or a drag) have settled, not per frame.
+  const [dirty, setDirty] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setDirty(hasUnsavedChanges()), 250);
+    return () => clearTimeout(t);
+  }, [nodes, edges, agentsMeta, saveState, hasUnsavedChanges]);
 
   const deleteSelectedElement = useCallback(() => {
+    if (locked) return;
     if (selectedNode) {
       const removedId = selectedNode.id;
       const currentNodes = presentRef.current.nodes;
@@ -1554,11 +1601,13 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
       const currentMeta = presentRef.current.agentsMeta;
       const nextNodes = currentNodes.filter(n => n.id !== removedId);
       const nextEdges = currentEdges.filter(e => e.source !== removedId && e.target !== removedId);
+      const removedLinks = currentEdges.length - nextEdges.length;
       pushSnapshot(nextNodes, nextEdges, currentMeta);
       setNodes(nextNodes);
       setEdges(nextEdges);
       setSelectedNode(null);
       setSelectedOp(null);
+      notify(`Deleted the ${NODE_TYPES_META[selectedNode.type]?.label?.toLowerCase() || 'node'}${removedLinks ? ` and ${removedLinks} ${removedLinks === 1 ? 'link' : 'links'}` : ''}.`);
     } else if (selectedEdgeId) {
       const removedId = selectedEdgeId;
       const currentNodes = presentRef.current.nodes;
@@ -1568,8 +1617,9 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
       pushSnapshot(currentNodes, nextEdges, currentMeta);
       setEdges(nextEdges);
       setSelectedEdgeId(null);
+      notify('Deleted the link.');
     }
-  }, [selectedNode, selectedEdgeId, presentRef, pushSnapshot, setNodes, setEdges]);
+  }, [locked, selectedNode, selectedEdgeId, presentRef, pushSnapshot, setNodes, setEdges, notify]);
 
   // Global keyboard shortcuts: Ctrl/Cmd+Z (Undo), Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y (Redo), Delete/Backspace
   useEffect(() => {
@@ -1594,6 +1644,7 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
 
       const isCtrlOrMeta = e.ctrlKey || e.metaKey;
       if (isCtrlOrMeta) {
+        if (locked) return;
         if (e.key === 'z' || e.key === 'Z') {
           if (e.shiftKey) {
             e.preventDefault();
@@ -1607,6 +1658,10 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
           handleRedo();
         }
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        // Only from the canvas: a focused button, link or the side panels keep their own keys
+        // (Backspace must not delete an element while the user is navigating a panel).
+        const inControl = target?.closest?.('button, a[href], [role="button"], [role="separator"], .ade-detail, .ade-palette, .ade-toolbar, header');
+        if (inControl) return;
         if (selectedNode || selectedEdgeId) {
           e.preventDefault();
           deleteSelectedElement();
@@ -1616,7 +1671,7 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleUndo, handleRedo, deleteSelectedElement, selectedNode, selectedEdgeId, showClearModal, showCloseConfirmModal]);
+  }, [handleUndo, handleRedo, deleteSelectedElement, locked, selectedNode, selectedEdgeId, showClearModal, showCloseConfirmModal]);
 
   // Fit the diagram to the view once, when the editor opens and React Flow has measured every
   // node. The built-in `fitView` prop runs before the nodes are measured and leaves the viewport
@@ -1630,12 +1685,8 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
     requestAnimationFrame(() => fitView({ padding: 0.2, minZoom: 0.1 }));
   }, [nodesInitialized, fitView]);
 
-  // Zoom display polling
-  const [zoomPct, setZoomPct] = useState(100);
-  useEffect(() => {
-    const id = setInterval(() => setZoomPct(Math.round((getZoom() || 1) * 100)), 250);
-    return () => clearInterval(id);
-  }, [getZoom]);
+  // Zoom display, read from the viewport store so it follows wheel, pinch and button zoom.
+  const zoomPct = useStore(s => Math.round((s.transform[2] || 1) * 100));
 
   // ── Keep selectedNode data fresh when nodes change (e.g. external update) ─
   useEffect(() => {
@@ -1649,9 +1700,16 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
   }, [nodes]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── onConnect — validate and style edges ────────────────────────────────
+  // Stable identity; reads the live links from the history ref so it never goes stale.
+  const isValidConnection = useCallback(
+    (conn) => isConnectionValid(conn, getNodes(), presentRef.current.edges),
+    [getNodes, presentRef],
+  );
+
   const onConnect = useCallback((params) => {
+    if (locked) return;
     const allNodes = getNodes();
-    if (!isConnectionValid(params, allNodes)) return;
+    if (!isConnectionValid(params, allNodes, presentRef.current.edges)) return;
     const src = allNodes.find(n => n.id === params.source);
     const tgt = allNodes.find(n => n.id === params.target);
     // Operation → Outbound links carry the operation's outbound entry (field + eventType)
@@ -1676,7 +1734,7 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
     const nextEdges = addEdge(newEdge, currentEdges);
     pushSnapshot(currentNodes, nextEdges, currentMeta);
     setEdges(nextEdges);
-  }, [getNodes, pushSnapshot, setEdges, presentRef]);
+  }, [locked, getNodes, pushSnapshot, setEdges, presentRef]);
 
   // ── Drop from palette ────────────────────────────────────────────────────
   const [isDragOver, setIsDragOver] = useState(false);
@@ -1689,13 +1747,8 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
 
   const onDragLeave = useCallback(() => setIsDragOver(false), []);
 
-  const onDrop = useCallback((e) => {
-    e.preventDefault();
-    setIsDragOver(false);
-    const nodeType = e.dataTransfer.getData('application/ade-type');
-    if (!nodeType) return;
-
-    const position = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+  const addNode = useCallback((nodeType, position) => {
+    if (locked) return;
     const id = nextId(nodeType);
 
     const defaultData = {
@@ -1715,13 +1768,32 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
     setSelectedNode(newNode);
     setSelectedOp(null);
     setSelectedEdgeId(null);
-  }, [screenToFlowPosition, pushSnapshot, setNodes, presentRef]);
+  }, [locked, pushSnapshot, setNodes, presentRef]);
+
+  const onDrop = useCallback((e) => {
+    e.preventDefault();
+    setIsDragOver(false);
+    const nodeType = e.dataTransfer.getData('application/ade-type');
+    if (!nodeType) return;
+    addNode(nodeType, screenToFlowPosition({ x: e.clientX, y: e.clientY }));
+  }, [addNode, screenToFlowPosition]);
+
+  // Keyboard / click alternative to dragging: the node lands at the centre of the visible canvas
+  // and is selected, so its properties are ready to edit.
+  const onPaletteAdd = useCallback((nodeType) => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const centre = screenToFlowPosition({
+      x: (rect?.left || 0) + (rect?.width || 0) / 2,
+      y: (rect?.top || 0) + (rect?.height || 0) / 2,
+    });
+    addNode(nodeType, { x: centre.x - 100, y: centre.y - 40 });
+  }, [addNode, screenToFlowPosition]);
 
   // ── Drop / pick a Decision Service project (zip) on the empty canvas ─────
   // Creates an Agent already linked to the project. The zip is uploaded when the diagram is saved.
-  const canvasRef = useRef(null);
   const createAgentFromProject = useCallback(async (file, dropEvent) => {
     setIsDragOver(false);
+    if (locked) return;
     const rect = canvasRef.current?.getBoundingClientRect();
     const position = screenToFlowPosition(dropEvent
       ? { x: dropEvent.clientX, y: dropEvent.clientY }
@@ -1755,11 +1827,11 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
     setSelectedNode(newNode);
     setSelectedOp(null);
     setSelectedEdgeId(null);
-  }, [screenToFlowPosition, pushSnapshot, setNodes, presentRef]);
+  }, [locked, screenToFlowPosition, pushSnapshot, setNodes, presentRef]);
 
   // ── Node / edge click ───────────────────────────────────────────────────
   // Clicking an operation sub node inside an Agent selects that operation.
-  // Clicking an Operation → Outbound link selects that link.
+  // Clicking any link (subscription, output or entity) selects that link.
   const onNodeClick = useCallback((e, node) => {
     setSelectedNode(node);
     setSelectedEdgeId(null);
@@ -1767,18 +1839,16 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
     setSelectedOp(opName ? { nodeId: node.id, name: opName } : null);
   }, []);
   const onEdgeClick = useCallback((_e, edge) => {
-    const isOutbound = edge.sourceHandle?.startsWith('op-out:');
-    const isSubscription = nodes.find(n => n.id === edge.source)?.type === 'topic';
-    if (!isOutbound && !isSubscription) return;
     setSelectedNode(null);
     setSelectedOp(null);
     setSelectedEdgeId(edge.id);
-  }, [nodes]);
+  }, []);
   const onPaneClick = useCallback(() => {
     setSelectedNode(null); setSelectedOp(null); setSelectedEdgeId(null);
   }, []);
-  // Delete / Backspace removes the selected nodes / links (handled by React Flow);
-  // drop the detail-panel selection that pointed at a deleted element.
+  // React Flow's own delete key is disabled (deleteKeyCode={null}); removal goes through
+  // deleteSelectedElement. These callbacks still drop a detail-panel selection that pointed at a
+  // deleted element, whichever way it was removed.
   const onNodesDelete = useCallback((deleted) => {
     const ids = new Set(deleted.map(n => n.id));
     setSelectedNode(prev => (prev && ids.has(prev.id) ? null : prev));
@@ -1837,6 +1907,7 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
         .find(n => n?.type === 'entity')?.data?.entityType || ''
     : '';
   const selectedEdgeIsSubscription = selectedEdgeSource?.type === 'topic';
+  const selectedEdgeIsEntity = selectedEdgeSource?.type === 'entity';
   const updateEdgeData = useCallback((edgeId, data) => {
     const nextEdges = edges.map(e => e.id === edgeId ? { ...e, data } : e);
     updateDebouncedSnapshot(nodes, nextEdges, agentsMeta);
@@ -1959,42 +2030,73 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
     return names;
   }, [nodes, edges, selectedNode, selectedEdge]);
 
-  const problems = useMemo(
-    () => validateDescriptor(buildDiagramDescriptor(agentsMeta, nodes, edges)),
-    [agentsMeta, nodes, edges],
-  );
+  // Validation depends on what the diagram says, not where its nodes are: dragging must not
+  // rebuild and re-validate the whole descriptor on every frame.
+  const semanticNodes = useStableBy(nodes, sameNodeContent);
+  const semanticEdges = useStableBy(edges, sameEdgeContent);
+  const problems = useMemo(() => [
+    ...validateDiagram(semanticNodes, semanticEdges),
+    ...validateDescriptor(buildDiagramDescriptor(agentsMeta, semanticNodes, semanticEdges))
+      .map(message => ({ message, nodeId: nodeIdForProblem(message, semanticNodes) })),
+  ], [agentsMeta, semanticNodes, semanticEdges]);
   const [showProblems, setShowProblems] = useState(false);
 
-  // ── Splitter resize ──────────────────────────────────────────────────────
-  const onSplitterMouseDown = useCallback((e) => {
+  // Selecting a problem selects the offending node and brings it into view.
+  const focusProblem = useCallback((nodeId) => {
+    const node = getNodes().find(n => n.id === nodeId);
+    if (!node) return;
+    setSelectedNode(node);
+    setSelectedOp(null);
+    setSelectedEdgeId(null);
+    fitView({ nodes: [{ id: nodeId }], padding: 0.6, maxZoom: 1.2, duration: 300 });
+  }, [getNodes, fitView]);
+
+  // ── Splitter resize (pointer and keyboard) ──────────────────────────────
+  const MIN_DETAIL = 200;
+  const maxDetail = () => Math.max(MIN_DETAIL, (bodyRef.current?.getBoundingClientRect().width || 1200) - 220);
+  const clampDetail = (w) => Math.max(MIN_DETAIL, Math.min(w, maxDetail()));
+  const [splitterActive, setSplitterActive] = useState(false);
+  const onSplitterPointerDown = useCallback((e) => {
     e.preventDefault();
     splitterDragging.current = true;
+    setSplitterActive(true);
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
 
     const onMove = (mv) => {
       if (!splitterDragging.current || !bodyRef.current) return;
       const rect = bodyRef.current.getBoundingClientRect();
-      setDetailWidth(Math.max(200, Math.min(rect.right - mv.clientX, rect.width - 220)));
+      setDetailWidth(Math.max(MIN_DETAIL, Math.min(rect.right - mv.clientX, rect.width - 220)));
     };
     const onUp = () => {
       splitterDragging.current = false;
+      setSplitterActive(false);
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onUp);
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', onUp);
+      document.removeEventListener('pointercancel', onUp);
     };
-    document.addEventListener('mousemove', onMove);
-    document.addEventListener('mouseup', onUp);
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onUp);
+    document.addEventListener('pointercancel', onUp);
   }, []);
+  const onSplitterKeyDown = (e) => {
+    const step = e.shiftKey ? 80 : 20;
+    if (e.key === 'ArrowLeft') { e.preventDefault(); setDetailWidth(w => clampDetail(w + step)); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); setDetailWidth(w => clampDetail(w - step)); }
+    else if (e.key === 'Home') { e.preventDefault(); setDetailWidth(MIN_DETAIL); }
+    else if (e.key === 'End') { e.preventDefault(); setDetailWidth(clampDetail(Infinity)); }
+  };
 
   // ── Auto-layout: column-based by node type ───────────────────────────────
   const handleAutoLayout = useCallback(() => {
+    if (locked) return;
     const layouted = layoutNodes(nodes, edges);
     pushSnapshot(layouted, edges, agentsMeta);
     setNodes(layouted);
     setTimeout(() => fitView({ padding: 0.3, duration: 300 }), 50);
-  }, [nodes, edges, agentsMeta, pushSnapshot, setNodes, fitView]);
+  }, [locked, nodes, edges, agentsMeta, pushSnapshot, setNodes, fitView]);
 
   const handleClear = () => {
     setShowClearModal(true);
@@ -2034,9 +2136,12 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
     URL.revokeObjectURL(url);
   };
 
+  const saving = useRef(false);
   const handleSave = useCallback(async () => {
     const useCaseId = agentsMeta.folderName?.trim();
-    if (!useCaseId) return;
+    if (!useCaseId || readOnly || saving.current) return;
+    saving.current = true;
+    commitDebounced();
 
     setSaveState('saving');
     setSaveError(null);
@@ -2053,7 +2158,7 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
         const up = await fetch(`${API_URL}/api/agents/${encodeURIComponent(useCaseId)}/project`, { method: 'POST', body: fd });
         if (!up.ok) {
           const body = await up.json().catch(() => ({}));
-          throw new Error(`Decision Service project upload failed: ${body.error || `HTTP ${up.status}`}`);
+          throw new Error(`Decision Service project upload failed: ${errorText(body, up.status)}`);
         }
         uploaded.set(n.id, (await up.json()).path);
       }
@@ -2067,7 +2172,7 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
         const up = await fetch(`${API_URL}/api/agents/${encodeURIComponent(useCaseId)}/jar`, { method: 'POST', body: fd });
         if (!up.ok) {
           const body = await up.json().catch(() => ({}));
-          throw new Error(`Decision archive upload failed: ${body.error || `HTTP ${up.status}`}`);
+          throw new Error(`Decision archive upload failed: ${errorText(body, up.status)}`);
         }
         uploadedJars.set(n.id, (await up.json()).path);
       }
@@ -2083,12 +2188,14 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
           const up = await fetch(`${API_URL}/api/agents/${encodeURIComponent(useCaseId)}/reference`, { method: 'POST', body: fd });
           if (!up.ok) {
             const body = await up.json().catch(() => ({}));
-            throw new Error(`Reference CSV upload failed: ${body.error || `HTTP ${up.status}`}`);
+            throw new Error(`Reference CSV upload failed: ${errorText(body, up.status)}`);
           }
           uploadedRefs.set(`${n.id}:${i}`, (await up.json()).path);
         }
       }
-      const savedNodes = (uploaded.size === 0 && uploadedJars.size === 0 && uploadedRefs.size === 0) ? nodes : nodes.map(n => {
+      // Uploaded files become stored paths. Applied by node id to the live state and to every
+      // history snapshot, so it neither depends on a stale closure nor counts as an edit.
+      const applyUploads = (n) => {
         let data = n.data;
         if (uploadedJars.has(n.id)) {
           data = { ...data, ruleJar: uploadedJars.get(n.id), ruleJarFile: undefined };
@@ -2105,9 +2212,13 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
           };
         }
         return data === n.data ? n : { ...n, data };
-      });
-      if (savedNodes !== nodes) {
-        setNodes(savedNodes);
+      };
+      const anyUpload = uploaded.size > 0 || uploadedJars.size > 0 || uploadedRefs.size > 0;
+      const savedNodes = anyUpload ? nodes.map(applyUploads) : nodes;
+      if (anyUpload) {
+        setNodes(nds => nds.map(applyUploads));
+        setSelectedNode(prev => (prev ? applyUploads(prev) : prev));
+        patchNodes(applyUploads);
       }
 
       const descriptor = buildDiagramDescriptor(agentsMeta, savedNodes, edges);
@@ -2124,10 +2235,11 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
 
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || body.detail || `HTTP ${res.status}`);
+        throw new Error(errorText(body, res.status));
       }
 
-      setBaseline({ nodes: savedNodes, edges, agentsMeta });
+      // What was saved becomes the baseline; the live state and undo history stay as they are.
+      markSaved({ nodes: savedNodes, edges, agentsMeta });
       setSaveState('saved');
       clearTimeout(saveResetTimer.current);
       saveResetTimer.current = setTimeout(() => {
@@ -2137,11 +2249,13 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
       console.error('Failed to save agent descriptor:', err);
       setSaveState('error');
       setSaveError(err.message);
+    } finally {
+      saving.current = false;
     }
-  }, [agentsMeta, nodes, edges, setNodes, setBaseline]);
+  }, [agentsMeta, nodes, edges, readOnly, commitDebounced, setNodes, patchNodes, markSaved]);
 
   return (
-    <div className="ade-root">
+    <div className={`ade-root${readOnly ? ' ade-readonly' : ''}${saveState === 'saving' ? ' ade-saving' : ''}`}>
       {/* ── Header — reuses di-header dark shell from UseCaseSelector.css ──── */}
       <header className="di-header">
         <div className="di-header-left">
@@ -2152,24 +2266,30 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
           <div className="di-header-brand">
             <span className="ade-header-sep">/</span>
             <span className="ade-header-page">Agent Diagram Editor</span>
+            {dirty && !readOnly && (
+              <span className="ade-dirty-dot" role="img" aria-label="Unsaved changes" title="Unsaved changes" />
+            )}
           </div>
         </div>
         <div className="di-header-right">
           {problems.length > 0 && (
             <button
+              type="button"
               className="ade-header-btn ade-header-btn--warn"
               onClick={() => setShowProblems(v => !v)}
+              aria-expanded={showProblems}
               title="Descriptor problems the backend would reject"
             >
               ⚠ {problems.length} {problems.length === 1 ? 'problem' : 'problems'}
             </button>
           )}
           {saveError && (
-            <span className="ade-header-error" title={saveError}>
+            <span className="ade-header-error" role="alert" title={saveError}>
               ⚠ {saveError}
             </span>
           )}
           <button
+            type="button"
             className="ade-header-btn"
             onClick={handleExport}
             title="Download agents.json"
@@ -2179,8 +2299,12 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
             </svg>
             Export JSON
           </button>
+          {!agentsMeta.folderName?.trim() && (
+            <span className="ade-header-note">Set a folder name to enable saving</span>
+          )}
           {agentsMeta.folderName?.trim() && (
             <button
+              type="button"
               className={`ade-header-btn ade-header-btn--save${saveState === 'saved' ? ' ade-header-btn--saved' : ''}${saveState === 'error' ? ' ade-header-btn--error' : ''}`}
               onClick={handleSave}
               disabled={saveState === 'saving' || saveDisabled}
@@ -2202,27 +2326,46 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
               )}
             </button>
           )}
-          <button className="ade-header-btn ade-header-btn--primary" onClick={handleClose}>
+          <button type="button" className="ade-header-btn ade-header-btn--primary" onClick={handleClose}>
             ✕ Close Editor
           </button>
         </div>
       </header>
 
+      {/* Polite status for assistive technology: save progress and result */}
+      <div className="ade-sr-only" role="status" aria-live="polite">
+        {saveState === 'saving' ? 'Saving' : saveState === 'saved' ? 'Saved' : saveState === 'error' ? 'Save failed' : ''}
+      </div>
+
+      {readOnly && (
+        <div className="ade-readonly-banner" role="note">
+          This application is deployed, so it is shown read-only. Stop the Flink job to edit it.
+        </div>
+      )}
+
       {showProblems && problems.length > 0 && (
         <ul className="ade-problems" aria-label="Descriptor problems">
-          {problems.map((p, i) => <li key={i}>{p}</li>)}
+          {problems.map((p, i) => (
+            <li key={i}>
+              {p.nodeId ? (
+                <button type="button" className="ade-problem-link" onClick={() => focusProblem(p.nodeId)}>
+                  {p.message}
+                </button>
+              ) : p.message}
+            </li>
+          ))}
         </ul>
       )}
 
       {/* ── Toolbar — 48 px white bar, mirrors di-toolbar-bar ─────────────── */}
       <div className="ade-toolbar">
-        <button className="ade-tool-btn" onClick={() => zoomOut()} title="Zoom out">
+        <button type="button" className="ade-tool-btn" onClick={() => zoomOut()} title="Zoom out" aria-label="Zoom out">
           <svg width="14" height="14" viewBox="0 0 32 32" fill="currentColor">
             <path d="M22.45 21A10.87 10.87 0 0025 14 11 11 0 1014 25a10.87 10.87 0 007-2.55L27 28.4 28.4 27zm-8.45 2a9 9 0 119-9 9 9 0 01-9 9zM9 13h10v2H9z"/>
           </svg>
         </button>
-        <span className="ade-zoom-label">{zoomPct}%</span>
-        <button className="ade-tool-btn" onClick={() => zoomIn()} title="Zoom in">
+        <span className="ade-zoom-label" aria-label={`Zoom ${zoomPct}%`}>{zoomPct}%</span>
+        <button type="button" className="ade-tool-btn" onClick={() => zoomIn()} title="Zoom in" aria-label="Zoom in">
           <svg width="14" height="14" viewBox="0 0 32 32" fill="currentColor">
             <path d="M22.45 21A10.87 10.87 0 0025 14 11 11 0 1014 25a10.87 10.87 0 007-2.55L27 28.4 28.4 27zm-8.45 2a9 9 0 119-9 9 9 0 01-9 9zm8-10h-5V8h-2v5H9v2h5v5h2v-5h5z"/>
           </svg>
@@ -2231,6 +2374,7 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
         <div className="ade-toolbar-sep" />
 
         <button
+          type="button"
           className="ade-tool-btn"
           onClick={() => fitView({ padding: 0.3, duration: 300 })}
           title="Fit view to content"
@@ -2241,7 +2385,13 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
           Fit view
         </button>
 
-        <button className="ade-tool-btn" onClick={handleAutoLayout} title="Auto-arrange nodes into type columns">
+        <button
+          type="button"
+          className="ade-tool-btn"
+          onClick={handleAutoLayout}
+          disabled={locked}
+          title="Auto-arrange nodes into type columns"
+        >
           <svg width="14" height="14" viewBox="0 0 32 32" fill="currentColor">
             <path d="M4 6h6v20H4zm9 0h6v8h-6zm9 0h6v14h-6zM13 20h6v6h-6z"/>
           </svg>
@@ -2251,9 +2401,10 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
         <div className="ade-toolbar-sep" />
 
         <button
+          type="button"
           className="ade-tool-btn"
           onClick={handleUndo}
-          disabled={!canUndo}
+          disabled={!canUndo || locked}
           title="Undo (Ctrl+Z / ⌘Z)"
           aria-label="Undo"
         >
@@ -2264,9 +2415,10 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
         </button>
 
         <button
+          type="button"
           className="ade-tool-btn"
           onClick={handleRedo}
-          disabled={!canRedo}
+          disabled={!canRedo || locked}
           title="Redo (Ctrl+Y / ⌘⇧Z)"
           aria-label="Redo"
         >
@@ -2278,7 +2430,13 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
 
         <div className="ade-toolbar-sep" />
 
-        <button className="ade-tool-btn ade-tool-btn--danger" onClick={handleClear} title="Clear diagram">
+        <button
+          type="button"
+          className="ade-tool-btn ade-tool-btn--danger"
+          onClick={handleClear}
+          disabled={locked || nodes.length === 0}
+          title="Clear diagram"
+        >
           <svg width="14" height="14" viewBox="0 0 32 32" fill="currentColor">
             <path d="M12 12h2v12h-2zm6 0h2v12h-2zM4 6v2h2l2 18a2 2 0 002 2h12a2 2 0 002-2l2-18h2V6zm5.88 20L8.06 8h15.88l-1.82 18H9.88zM12 4h8v2h-8z"/>
           </svg>
@@ -2290,12 +2448,12 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
       <div className="ade-body" ref={bodyRef}>
 
         {/* ── Palette ───────────────────────────────────────────────────── */}
-        <div className="ade-palette">
+        <div className="ade-palette" role="group" aria-label="Palette">
           <div className="ade-palette-title">Palette</div>
           <div className="ade-palette-section">
             <div className="ade-palette-section-label">Nodes</div>
             {PALETTE_NODES.map(item => (
-              <PaletteItem key={item.type} {...item} />
+              <PaletteItem key={item.type} {...item} onAdd={onPaletteAdd} disabled={locked} />
             ))}
           </div>
         </div>
@@ -2324,18 +2482,22 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
             onNodeClick={onNodeClick}
             onEdgeClick={onEdgeClick}
             onPaneClick={onPaneClick}
-            isValidConnection={(conn) => isConnectionValid(conn, nodes)}
+            isValidConnection={isValidConnection}
+            nodesDraggable={!locked}
+            nodesConnectable={!locked}
             minZoom={0.1}
             deleteKeyCode={null}
             onNodesDelete={onNodesDelete}
             onEdgesDelete={onEdgesDelete}
             multiSelectionKeyCode="Shift"
-            connectionLineStyle={{ stroke: 'var(--accent, #2563eb)', strokeWidth: 2 }}
-            defaultEdgeOptions={{ type: 'labeled' }}
-            proOptions={{ hideAttribution: true }}
+            connectionLineStyle={CONNECTION_LINE_STYLE}
+            defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
+            proOptions={PRO_OPTIONS}
           >
             <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#e0e0e0" />
-            <Controls showFitView={false} showZoom={false} showInteractive={false} />
+            {nodes.length >= MINIMAP_MIN_NODES && (
+              <MiniMap pannable zoomable nodeColor={minimapNodeColor} ariaLabel="Diagram overview" />
+            )}
           </ReactFlow>
           </SelectedOperationContext.Provider>
           {nodes.length === 0 && <EmptyCanvasHint onProjectFile={createAgentFromProject} />}
@@ -2343,9 +2505,17 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
 
         {/* ── Splitter ──────────────────────────────────────────────────── */}
         <div
-          className="ade-splitter"
-          onMouseDown={onSplitterMouseDown}
-          title="Drag to resize detail panel"
+          className={`ade-splitter${splitterActive ? ' ade-splitter--dragging' : ''}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the detail panel"
+          aria-valuemin={MIN_DETAIL}
+          aria-valuemax={Math.round(maxDetail())}
+          aria-valuenow={Math.round(detailWidth)}
+          tabIndex={0}
+          onPointerDown={onSplitterPointerDown}
+          onKeyDown={onSplitterKeyDown}
+          title="Drag, or use the arrow keys, to resize the detail panel"
         />
 
         {/* ── Detail Panel ──────────────────────────────────────────────── */}
@@ -2353,7 +2523,7 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
           <div className="ade-detail-header">
             <span className="ade-detail-title">
               {selectedEdge
-                ? (selectedEdgeIsSubscription ? 'Subscription' : 'Output')
+                ? (selectedEdgeIsSubscription ? 'Subscription' : selectedEdgeIsEntity ? 'Entity link' : 'Output')
                 : activeOperation
                   ? 'Operation'
                   : selectedNode
@@ -2366,8 +2536,10 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
                   {activeOperation ? 'operation' : selectedNode.type}
                 </span>
                 <button
+                  type="button"
                   className="ade-detail-delete"
                   onClick={deleteSelectedElement}
+                  disabled={locked}
                   title={`Delete ${selectedNode.type} node`}
                   aria-label={`Delete ${selectedNode.type} node`}
                 >
@@ -2376,9 +2548,11 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
                   </svg>
                 </button>
                 <button
+                  type="button"
                   className="ade-detail-close"
                   onClick={() => { setSelectedNode(null); setSelectedOp(null); }}
                   title="Deselect node"
+                  aria-label="Deselect node"
                 >
                   ✕
                 </button>
@@ -2387,8 +2561,10 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
               <>
                 <span className="ade-detail-type-badge ade-detail-type-badge--agent">link</span>
                 <button
+                  type="button"
                   className="ade-detail-delete"
                   onClick={deleteSelectedElement}
+                  disabled={locked}
                   title="Delete link"
                   aria-label="Delete link"
                 >
@@ -2397,9 +2573,11 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
                   </svg>
                 </button>
                 <button
+                  type="button"
                   className="ade-detail-close"
                   onClick={() => setSelectedEdgeId(null)}
                   title="Deselect link"
+                  aria-label="Deselect link"
                 >
                   ✕
                 </button>
@@ -2412,6 +2590,8 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
           </div>
           <VocabContext.Provider value={vocabOptions}>
           <div className="ade-detail-body">
+            {/* A disabled fieldset makes every field read-only while saving or when deployed */}
+            <fieldset className="ade-fieldset" disabled={locked}>
             {selectedEdge && !selectedNode ? (
               selectedEdgeIsSubscription ? (
                 <SubscriptionLinkEditor
@@ -2422,6 +2602,15 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
                   referenceNames={referenceNames}
                   onChange={d => updateEdgeData(selectedEdge.id, d)}
                 />
+              ) : selectedEdgeIsEntity ? (
+                <Field label="Link" hint="An Entity is linked to exactly one Agent: the Agent processes the events of that Entity. Delete the link to attach a different Entity.">
+                  <input
+                    className="ade-field-input"
+                    type="text"
+                    readOnly
+                    value={`${selectedEdgeSource?.data?.label || 'Entity'} → ${nodes.find(n => n.id === selectedEdge.target)?.data?.label || 'Agent'}`}
+                  />
+                </Field>
               ) : (
                 <OutboundLinkEditor
                   operation={selectedEdge.sourceHandle.slice('op-out:'.length)}
@@ -2443,9 +2632,25 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
                 linkedEntityType={linkedEntityType}
               />
             )}
+            </fieldset>
           </div>
           </VocabContext.Provider>
         </div>
+
+        {/* After a deletion: what happened, and a way back */}
+        {notice && (
+          <div className="ade-toast" role="status">
+            <span>{notice.message}</span>
+            {!locked && canUndo && (
+              <button
+                type="button"
+                onClick={() => { handleUndo(); setNotice(null); }}
+              >
+                Restore
+              </button>
+            )}
+          </div>
+        )}
 
       </div>
 
@@ -2457,13 +2662,7 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
             if (e.target === e.currentTarget) setShowClearModal(false);
           }}
         >
-          <div
-            className="ade-confirm-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="ade-confirm-title"
-            aria-describedby="ade-confirm-body"
-          >
+          <DialogShell labelledBy="ade-confirm-title" describedBy="ade-confirm-body">
             <div className="ade-confirm-header">
               <span className="ade-confirm-label">Diagram Editor</span>
               <h3 id="ade-confirm-title" className="ade-confirm-title">Clear diagram</h3>
@@ -2505,7 +2704,7 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
                 </svg>
               </button>
             </div>
-          </div>
+          </DialogShell>
         </div>
       )}
 
@@ -2517,13 +2716,7 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
             if (e.target === e.currentTarget) setShowCloseConfirmModal(false);
           }}
         >
-          <div
-            className="ade-confirm-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="ade-close-confirm-title"
-            aria-describedby="ade-close-confirm-body"
-          >
+          <DialogShell labelledBy="ade-close-confirm-title" describedBy="ade-close-confirm-body">
             <div className="ade-confirm-header">
               <span className="ade-confirm-label">Diagram Editor</span>
               <h3 id="ade-close-confirm-title" className="ade-confirm-title">Unsaved changes</h3>
@@ -2565,18 +2758,110 @@ function InnerEditor({ onClose, initialFolderName = '', initialDescriptor = null
                 </svg>
               </button>
             </div>
-          </div>
+          </DialogShell>
         </div>
       )}
     </div>
   );
 }
 
+// ─── Modal dialog: focus moves in on open, is trapped while open, and returns on close ────
+function DialogShell({ labelledBy, describedBy, children }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    (ref.current?.querySelector('.ade-confirm-btn--secondary') || ref.current)?.focus();
+    return () => {
+      if (previous instanceof HTMLElement && document.contains(previous)) previous.focus();
+    };
+  }, []);
+  const trapTab = (e) => {
+    if (e.key !== 'Tab' || !ref.current) return;
+    const items = [...ref.current.querySelectorAll('button:not([disabled])')];
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  };
+  return (
+    <div
+      ref={ref}
+      className="ade-confirm-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
+      tabIndex={-1}
+      onKeyDown={trapTab}
+    >
+      {children}
+    </div>
+  );
+}
+
+// ─── Error boundary: a crash in the editor must not lose the user's work ────
+class EditorErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+    this.download = this.download.bind(this);
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch(error, info) {
+    console.error('[AgentDiagramEditor] render failed:', error, info?.componentStack);
+  }
+
+  download() {
+    const draft = this.props.draftRef?.current?.current;
+    if (!draft) return;
+    try {
+      const json = JSON.stringify(buildDiagramDescriptor(draft.agentsMeta, draft.nodes, draft.edges), null, 2);
+      const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'agents.recovered.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error('[AgentDiagramEditor] could not export the draft:', err);
+    }
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="ade-error-boundary" role="alert">
+        <h2>The diagram editor hit an unexpected error</h2>
+        <p>Your last edits are still in memory. Download them before closing the editor.</p>
+        <pre>{String(this.state.error?.message || this.state.error)}</pre>
+        <button type="button" className="ade-header-btn" onClick={this.download} disabled={!this.props.draftRef?.current}>
+          Download unsaved agents.json
+        </button>
+        <button type="button" className="ade-header-btn" onClick={this.props.onClose}>Close editor</button>
+      </div>
+    );
+  }
+}
+
 // ─── Public export — wraps InnerEditor in the required ReactFlowProvider ────
 export default function AgentDiagramEditor({ onClose, initialFolderName, initialDescriptor, saveDisabled = false }) {
+  const draftRef = useRef(null); // the live history snapshot, readable by the error boundary
   return (
-    <ReactFlowProvider>
-      <InnerEditor onClose={onClose} initialFolderName={initialFolderName} initialDescriptor={initialDescriptor} saveDisabled={saveDisabled} />
-    </ReactFlowProvider>
+    <EditorErrorBoundary draftRef={draftRef} onClose={onClose}>
+      <ReactFlowProvider>
+        <InnerEditor
+          onClose={onClose}
+          initialFolderName={initialFolderName}
+          initialDescriptor={initialDescriptor}
+          saveDisabled={saveDisabled}
+          draftRef={draftRef}
+        />
+      </ReactFlowProvider>
+    </EditorErrorBoundary>
   );
 }

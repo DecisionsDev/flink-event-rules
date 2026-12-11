@@ -64,25 +64,55 @@ public final class ScheduleBook {
         return state.requests.isEmpty();
     }
 
-    /** Applies the requests in order. */
-    public void apply(List<ScheduleRequest> requests) {
+    /**
+     * Applies the requests in order.
+     *
+     * @return the changes actually made, in order, for the changelog: a {@code START} or
+     *         {@code UPDATE} request with its new timepoint, and one {@code CANCEL} entry (carrying
+     *         the timepoint it had) per schedule removed by a {@code CANCEL} or {@code CANCELALL}.
+     *         Ignored requests (UPDATE or CANCEL of an unknown id) are not reported.
+     */
+    public List<ScheduleRequest> apply(List<ScheduleRequest> requests) {
+        List<ScheduleRequest> changes = new ArrayList<>();
         for (ScheduleRequest r : requests) {
             switch (r.getStatus()) {
-                case START     -> start(r);
-                case UPDATE    -> update(r);
+                case START     -> {
+                    start(r);
+                    changes.add(r);
+                }
+                case UPDATE    -> {
+                    ScheduleRequest updated = update(r);
+                    if (updated != null) changes.add(updated);
+                }
                 case CANCEL    -> {
-                    if (state.requests.remove(r.getId()) == null) {
+                    String removed = state.requests.remove(r.getId());
+                    if (removed == null) {
                         LOG.debug("CANCEL ignored: no schedule with id={}", r.getId());
+                    } else {
+                        changes.add(asCancelled(read(r.getId(), removed)));
                     }
                 }
-                case CANCELALL -> cancelAll();
+                case CANCELALL -> changes.addAll(cancelAll());
             }
         }
+        return changes;
     }
 
-    /** Cancels every schedule of the entity. */
-    public void cancelAll() {
+    /**
+     * Cancels every schedule of the entity.
+     *
+     * @return one {@code CANCEL} entry per schedule removed, for the changelog
+     */
+    public List<ScheduleRequest> cancelAll() {
+        List<ScheduleRequest> cancelled = new ArrayList<>();
+        for (ScheduleRequest r : parsed()) cancelled.add(asCancelled(r));
         state.requests.clear();
+        return cancelled;
+    }
+
+    private static ScheduleRequest asCancelled(ScheduleRequest existing) {
+        return new ScheduleRequest(existing.getId(), existing.getDescription(),
+            existing.getTimepoint(), ScheduleRequest.Status.CANCEL);
     }
 
     /** Distinct pending timepoints (epoch ms), ascending. */
@@ -117,34 +147,35 @@ public final class ScheduleBook {
         state.requests.put(r.getId(), write(r));
     }
 
-    private void update(ScheduleRequest r) {
+    /** @return the updated request, or {@code null} when no schedule has this id */
+    private ScheduleRequest update(ScheduleRequest r) {
         String existingJson = state.requests.get(r.getId());
         if (existingJson == null) {
             LOG.debug("UPDATE ignored: no schedule with id={}", r.getId());
-            return;
+            return null;
         }
-        ScheduleRequest existing;
-        try {
-            existing = MAPPER.readValue(existingJson, ScheduleRequest.class);
-        } catch (Exception ex) {
-            throw new IllegalStateException("Corrupted schedule state for id=" + r.getId(), ex);
-        }
+        ScheduleRequest existing = read(r.getId(), existingJson);
         String description = (r.getDescription() != null && !r.getDescription().isEmpty())
             ? r.getDescription()
             : existing.getDescription();
         ScheduleRequest updated = new ScheduleRequest(r.getId(), description, r.getTimepoint(), r.getStatus());
         state.requests.put(updated.getId(), write(updated));
+        return updated;
+    }
+
+    private static ScheduleRequest read(String id, String json) {
+        try {
+            return MAPPER.readValue(json, ScheduleRequest.class);
+        } catch (Exception ex) {
+            throw new IllegalStateException("Corrupted schedule state for id=" + id, ex);
+        }
     }
 
     private List<ScheduleRequest> parsed() {
         if (state.requests.isEmpty()) return Collections.emptyList();
         List<ScheduleRequest> result = new ArrayList<>(state.requests.size());
         for (Map.Entry<String, String> e : state.requests.entrySet()) {
-            try {
-                result.add(MAPPER.readValue(e.getValue(), ScheduleRequest.class));
-            } catch (Exception ex) {
-                throw new IllegalStateException("Corrupted schedule state for id=" + e.getKey(), ex);
-            }
+            result.add(read(e.getKey(), e.getValue()));
         }
         return result;
     }

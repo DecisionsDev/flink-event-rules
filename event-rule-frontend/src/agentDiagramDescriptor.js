@@ -83,15 +83,27 @@ function putPresent(target, key, value) {
 
 // ─── Descriptor builders ────────────────────────────────────────────────────
 
+/**
+ * Horizon entry. `value` (count) and `countLimit` (hybrid) are interchangeable here, so the
+ * number the editor shows after a type switch is the one that is saved. A blank count is
+ * left out (and reported by validateDescriptor) rather than replaced by an invented default.
+ */
 function buildHorizon(h) {
   if (!isObj(h)) return undefined;
   const description = text(h.description);
   const tail = description ? { description } : {};
-  const n = (v, dflt) => (v !== '' && v != null ? Number(v) : dflt);
-  if (h.type === 'count') return { type: 'count', value: n(h.value, 100), ...tail };
+  const n = (...candidates) => {
+    const v = candidates.find((c) => c !== '' && c != null);
+    return v === undefined ? {} : { number: Number(v) };
+  };
+  if (h.type === 'count') {
+    const { number } = n(h.value, h.countLimit);
+    return { type: 'count', ...(number !== undefined && { value: number }), ...tail };
+  }
   if (h.type === 'time') return { type: 'time', timeLimit: text(h.timeLimit), ...tail };
   if (h.type === 'hybrid') {
-    return { type: 'hybrid', countLimit: n(h.countLimit, 100), timeLimit: text(h.timeLimit), ...tail };
+    const { number } = n(h.countLimit, h.value);
+    return { type: 'hybrid', ...(number !== undefined && { countLimit: number }), timeLimit: text(h.timeLimit), ...tail };
   }
   return undefined;
 }
@@ -164,8 +176,8 @@ function buildOutput(node, fallbackEventType) {
   put(out, 'filterKey', d.filterKey);
   put(out, 'filterValue', d.filterValue);
   put(out, 'filterLabel', d.filterLabel);
-  if (!out.eventType && !out.topic) return null;
   // An output only implied by an operation outbound stays implicit until it gets a topic.
+  // Any other linked Outbound is kept, even when incomplete, so validateDescriptor can report it.
   if (d.implicit && !out.topic) return null;
   return withExtra(out, d.extra);
 }
@@ -185,12 +197,13 @@ function buildOperation(op, cfg, outEdges, nodeById) {
   const outbounds = outEdges
     .map((e) => {
       const tgt = nodeById.get(e.target);
+      const eventType = text(tgt?.data?.eventType) || text(e.data?.eventType);
+      const field = text(e.data?.field);
       return withExtra(
-        { field: text(e.data?.field), eventType: text(tgt?.data?.eventType || e.data?.eventType) },
+        { field, eventType },
         e.data?.extra,
       );
-    })
-    .filter((o) => o.field || o.eventType);
+    });
   if (outbounds.length > 0) obj.outbounds = outbounds;
 
   return withExtra(obj, cfg.extra);
@@ -211,17 +224,22 @@ export function buildDiagramDescriptor(agentsMeta = {}, nodes = [], edges = []) 
   // Topics. A topic only implied by a subscription is not declared, unless other topics are:
   // a declared topics[] replaces the list the BFF derives from the subscriptions.
   const declaresTopics = nodes.some((n) => n.type === 'topic' && !n.data?.implicit);
+  const seenTopicNames = new Set();
   const topics = nodes
     .filter((n) => n.type === 'topic' && (declaresTopics || !n.data?.implicit))
     .map((n) => {
       const d = n.data || {};
+      // The display label is not a Kafka topic name: an unnamed topic is reported, not guessed.
+      const name = text(d.name);
+      if (!name || seenTopicNames.has(name)) return null;
+      seenTopicNames.add(name);
       const topic = {};
-      put(topic, 'name', d.name || d.label);
+      put(topic, 'name', name);
       put(topic, 'type', d.type);
       put(topic, 'label', d.label);
       put(topic, 'schema', d.schema);
       put(topic, 'idleness', d.idleness);
-      return topic.name ? withExtra(topic, d.extra) : null;
+      return withExtra(topic, d.extra);
     })
     .filter(Boolean);
   if (topics.length > 0) descriptor.topics = topics;
@@ -271,7 +289,7 @@ export function buildDiagramDescriptor(agentsMeta = {}, nodes = [], edges = []) 
           ? e.targetHandle.slice('op-in:'.length)
           : text(e.data?.operation);
         subscriptions.push(buildSubscription(e.data || {}, {
-          topic: text(src.data?.name || src.data?.label),
+          topic: text(src.data?.name),
           operation,
           // A topic only implied by a subscription takes the event type of that subscription.
           eventType: src.data?.implicit
@@ -311,6 +329,7 @@ export function buildDiagramDescriptor(agentsMeta = {}, nodes = [], edges = []) 
         .filter(Boolean);
 
       if (a.errorOutput) {
+        // Kept whenever anything is filled in; a missing topic is reported by validateDescriptor.
         const eo = a.errorOutput;
         const err = { eventType: 'agent-error' };
         put(err, 'topic', eo.topic);
@@ -546,6 +565,7 @@ const OP_ROW_STEP = 31;
 const NODE_H = { topic: 95, outbound: 80 };
 const COLUMN_GAP = 24;
 const MAX_PERMUTED_AGENTS = 6;
+const PERMUTATION_BUDGET_MS = 150; // stop searching agent orders after this long on large diagrams
 
 function permutations(items) {
   if (items.length <= 1) return [items];
@@ -654,8 +674,9 @@ export function layoutNodes(nodes, edges = []) {
 
   let best = arrange(agents);
   if (agents.length > 1 && agents.length <= MAX_PERMUTED_AGENTS) {
+    const deadline = Date.now() + PERMUTATION_BUDGET_MS;
     for (const order of permutations(agents).slice(1)) {
-      if (best.crossings === 0) break;
+      if (best.crossings === 0 || Date.now() > deadline) break;
       const candidate = arrange(order);
       if (candidate.crossings < best.crossings) best = candidate;
     }
@@ -693,6 +714,55 @@ export function layoutNodes(nodes, edges = []) {
 
 const isScheduleEvent = (eventType) => eventType === 'Schedule';
 
+// Same grammar as the backend (HorizonConfig.timeLimitMs): it trims and lower-cases, then needs
+// digits immediately followed by s, mn, h, d or m (months). No space between number and unit.
+const TIME_LIMIT_RE = /^\d+(s|mn|h|d|m)$/i;
+export const isTimeLimit = (v) => TIME_LIMIT_RE.test(text(v));
+
+// Kafka topic names: letters, digits, '.', '_' and '-', up to 249 characters.
+const KAFKA_TOPIC_RE = /^[a-zA-Z0-9._-]{1,249}$/;
+export const isKafkaTopic = (v) => KAFKA_TOPIC_RE.test(text(v));
+
+/**
+ * Problems of the diagram that the descriptor cannot show because building it drops or merges
+ * the offending element: unnamed or duplicate Topics, several Entities linked to one Agent.
+ * Returns [{ message, nodeId }]; empty when there is nothing to report.
+ */
+export function validateDiagram(nodes = [], edges = []) {
+  const problems = [];
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+
+  const byName = new Map();
+  for (const n of nodes.filter((x) => x.type === 'topic')) {
+    const name = text(n.data?.name);
+    if (!name) {
+      if (edges.some((e) => e.source === n.id)) {
+        problems.push({ nodeId: n.id, message: `Topic '${text(n.data?.label) || n.id}': the Kafka Topic Name is required.` });
+      }
+      continue;
+    }
+    byName.set(name, [...(byName.get(name) || []), n.id]);
+  }
+  for (const [name, ids] of byName) {
+    if (ids.length > 1) {
+      problems.push({ nodeId: ids[1], message: `Topic '${name}': ${ids.length} Topic nodes share this Kafka Topic Name; keep one and link the Agents to it.` });
+    }
+  }
+
+  for (const agent of nodes.filter((x) => x.type === 'agent')) {
+    const entities = new Set(edges
+      .filter((e) => e.target === agent.id && byId.get(e.source)?.type === 'entity')
+      .map((e) => e.source));
+    if (entities.size > 1) {
+      problems.push({
+        nodeId: agent.id,
+        message: `Agent '${text(agent.data?.agentId) || text(agent.data?.label) || '?'}': linked to ${entities.size} Entities; an agent has exactly one.`,
+      });
+    }
+  }
+  return problems;
+}
+
 /**
  * Mirrors the structural checks of the backend (AgentDescriptorValidator and
  * EnrichmentValidator) that can run in the browser, so problems show before saving.
@@ -713,13 +783,29 @@ export function validateDescriptor(descriptor) {
 
     if (!text(a.entityType)) problems.push(`${who}: the agent must be linked to an Entity (with an Entity Type). Drop an Entity on the canvas and link it to the Agent.`);
     if (!a.ruleset?.path) problems.push(`${who}: the Rule JAR path is required.`);
-    if (!a.ruleset?.archiveControlTopic) problems.push(`${who}: the Decision Archive Control Topic is required.`);
+    if (!a.ruleset?.archiveControlTopic) {
+      problems.push(`${who}: the Decision Archive Control Topic is required.`);
+    } else if (!/^[a-zA-Z0-9._-]+$/.test(a.ruleset.archiveControlTopic)) {
+      problems.push(`${who}: Decision Archive Control Topic '${a.ruleset.archiveControlTopic}' contains invalid characters (only letters, numbers, dots, hyphens, and underscores).`);
+    }
+
+    if (text(a.stateConfig?.ttl) && !isTimeLimit(a.stateConfig.ttl)) {
+      problems.push(`${who}: invalid state TTL '${a.stateConfig.ttl}'. Expected a number followed by s, mn, h, d, or m, with no space (e.g. '7m', '24h', '30d').`);
+    }
+    if (text(a.stateConfig?.changeLogTopic) && !isKafkaTopic(a.stateConfig.changeLogTopic)) {
+      problems.push(`${who}: changelog topic '${a.stateConfig.changeLogTopic}' is not a valid Kafka topic name (letters, digits, '.', '_' and '-').`);
+    }
+
     // Only operations used by a subscription need their fields; unused ones are ignored.
     const subscribedOps = new Set(list(a.subscriptions).map((s) => s.operation).filter(Boolean));
     for (const op of list(a.ruleset?.operations)) {
       if (!subscribedOps.has(op.operation)) continue;
       if (!op.entityField) problems.push(`${who}, operation '${op.operation || '?'}': the Entity Field is required.`);
       if (!op.currentEventField) problems.push(`${who}, operation '${op.operation || '?'}': the Event Field (currentEventField) is required.`);
+      for (const ob of list(op.outbounds)) {
+        if (!text(ob.field)) problems.push(`${who}, operation '${op.operation || '?'}': outbound event '${ob.eventType || '?'}' is missing its rule output field.`);
+        if (!text(ob.eventType)) problems.push(`${who}, operation '${op.operation || '?'}': outbound is missing its event type.`);
+      }
     }
 
     const refNames = new Set();
@@ -741,9 +827,17 @@ export function validateDescriptor(descriptor) {
       }
     };
 
+    const subscriptions = list(a.subscriptions);
+    if (subscriptions.length === 0) {
+      problems.push(`${who}: at least one event subscription is required.`);
+    }
+
     const operations = new Set();
-    for (const s of list(a.subscriptions)) {
+    for (const s of subscriptions) {
       const where = `subscription '${s.eventType || '?'}'`;
+      if (!text(s.eventType)) problems.push(`${who}: subscription eventType is required.`);
+      if (!isScheduleEvent(s.eventType) && !text(s.topic)) problems.push(`${who}, ${where}: a topic is required.`);
+      else if (text(s.topic) && !isKafkaTopic(s.topic)) problems.push(`${who}, ${where}: '${s.topic}' is not a valid Kafka topic name (letters, digits, '.', '_' and '-').`);
       if (isScheduleEvent(s.eventType) && s.topic) problems.push(`${who}: the Schedule subscription must not have a topic.`);
       if (s.operation && operations.has(s.operation)) problems.push(`${who}: operation '${s.operation}' is subscribed twice.`);
       if (s.operation) operations.add(s.operation);
@@ -751,14 +845,34 @@ export function validateDescriptor(descriptor) {
       if (!isScheduleEvent(s.eventType) && !text(s.entityKeyExtractor) && !text(a.entityKeyExtractor)) {
         problems.push(`${who}, ${where}: an entity key extractor is required (on the subscription or on the agent).`);
       }
+      if (s.horizon?.type === 'count') {
+        if (s.horizon.value === undefined && s.horizon.countLimit === undefined) {
+          problems.push(`${who}, ${where}: horizon type 'count' requires a value (0 disables history).`);
+        }
+      } else if (s.horizon?.type === 'time') {
+        if (!isTimeLimit(s.horizon.timeLimit)) {
+          problems.push(`${who}, ${where}: horizon type 'time' requires a valid time limit (e.g. '96h', '30d').`);
+        }
+      } else if (s.horizon?.type === 'hybrid') {
+        if (s.horizon.countLimit === undefined && s.horizon.value === undefined) {
+          problems.push(`${who}, ${where}: horizon type 'hybrid' requires a count limit.`);
+        }
+        if (!isTimeLimit(s.horizon.timeLimit)) {
+          problems.push(`${who}, ${where}: horizon type 'hybrid' requires a valid time limit (e.g. '96h', '30d').`);
+        }
+      }
       checkSteps(where, s.enrichment);
     }
 
     const sinks = new Set();
     for (const o of list(a.outputs)) {
-      if (o.topic) {
-        if (sinks.has(o.eventType || '')) problems.push(`${who}: two outputs share the event type '${o.eventType || ''}'.`);
-        sinks.add(o.eventType || '');
+      const where = `output '${o.eventType || o.label || o.topic || '?'}'`;
+      if (!text(o.topic)) problems.push(`${who}, ${where}: destination topic is required.`);
+      else if (!isKafkaTopic(o.topic)) problems.push(`${who}, ${where}: '${o.topic}' is not a valid Kafka topic name (letters, digits, '.', '_' and '-').`);
+      if (!text(o.eventType)) problems.push(`${who}, ${where}: eventType is required.`);
+      if (text(o.eventType)) {
+        if (sinks.has(o.eventType)) problems.push(`${who}: two outputs share the event type '${o.eventType}'.`);
+        sinks.add(o.eventType);
       }
       if (list(o.enrichment).length > 0 && !o.eventType) problems.push(`${who}: an output with enrichment needs an event type.`);
       checkSteps(`output '${o.eventType || '?'}'`, o.enrichment);

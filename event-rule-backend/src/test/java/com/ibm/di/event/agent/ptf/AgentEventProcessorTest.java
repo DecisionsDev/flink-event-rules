@@ -217,6 +217,107 @@ class AgentEventProcessorTest {
         assertEquals(List.of("SchedOp"), operations, "routed to the Schedule subscription's operation");
     }
 
+    private static JsonNode scheduleChange(EventEnvelope e) {
+        return e.getPayload().get("scheduleRequest");
+    }
+
+    @Test
+    @DisplayName("schedule start, update and cancel are published on the changelog next to the entity change")
+    void scheduleChangesPublishedOnChangelog() throws Exception {
+        AgentDescriptor d = descriptor(operation());
+        d.setStateConfig(stateConfig(null, "changes"));
+        String later = "2026-01-02T00:00:00Z";
+        String[] results = {
+            "{\"ent\":{\"a\":1},\"scheduleRequests\":[{\"id\":\"s1\",\"status\":\"START\",\"timepoint\":\""
+                + SCHEDULE_TIMEPOINT + "\"}]}",
+            "{\"ent\":{\"a\":1},\"scheduleRequests\":[{\"id\":\"s1\",\"status\":\"UPDATE\",\"timepoint\":\""
+                + later + "\"},{\"id\":\"unknown\",\"status\":\"CANCEL\"}]}",
+            "{\"ent\":{\"a\":1},\"scheduleRequests\":[{\"id\":\"s1\",\"status\":\"CANCEL\"}]}"
+        };
+        int[] call = {0};
+        StubEngine engine = new StubEngine(in -> json(results[call[0]++]));
+        AgentEventProcessor p = processor(d, engine);
+        AgentEventProcessor.Session s = session();
+
+        p.process(s, event("domain-event", "domain-events", 1000, "{\"id\":\"E1\"}"));
+        assertEquals(2, s.outputs.size(), "entity snapshot + START");
+        assertTrue(s.outputs.get(0).getPayload().has("entity"));
+        EventEnvelope start = s.outputs.get(1);
+        assertEquals(AgentEventProcessor.CHANGELOG_EVENT_TYPE, start.getEventType());
+        assertEquals("E1", start.getPayload().get("entityId").asText());
+        assertEquals("s1", scheduleChange(start).get("id").asText());
+        assertEquals(SCHEDULE_TIMEPOINT, scheduleChange(start).get("timepoint").asText());
+        assertEquals("START", scheduleChange(start).get("status").asText());
+        assertFalse(start.getPayload().has("entity"));
+
+        s.outputs.clear();
+        p.process(s, event("domain-event", "domain-events", 2000, "{\"id\":\"E1\"}"));
+        assertEquals(1, s.outputs.size(), "UPDATE only: the unknown CANCEL is ignored, entity unchanged");
+        assertEquals("UPDATE", scheduleChange(s.outputs.get(0)).get("status").asText());
+        assertEquals(later, scheduleChange(s.outputs.get(0)).get("timepoint").asText());
+
+        s.outputs.clear();
+        p.process(s, event("domain-event", "domain-events", 3000, "{\"id\":\"E1\"}"));
+        assertEquals(1, s.outputs.size());
+        assertEquals("CANCEL", scheduleChange(s.outputs.get(0)).get("status").asText());
+        assertEquals(later, scheduleChange(s.outputs.get(0)).get("timepoint").asText(),
+            "a cancel reports the timepoint the schedule had");
+    }
+
+    @Test
+    @DisplayName("a fired schedule is published on the changelog with the FIRED status")
+    void firedScheduleIsPublishedOnChangelog() throws Exception {
+        AgentDescriptor d = descriptor(operation());
+        d.setStateConfig(stateConfig(null, "changes"));
+        StubEngine engine = new StubEngine(in -> json("{\"outputEvents\":[{\"x\":1}]}"));
+        AgentEventProcessor p = processor(d, engine);
+        ScheduleBook book = new ScheduleBook(new SchedulePtfState());
+        book.setEntityId("E1");
+        book.apply(List.of(new com.ibm.di.event.agent.ScheduleRequest("s1", "wake",
+            SCHEDULE_TIMEPOINT, com.ibm.di.event.agent.ScheduleRequest.Status.START)));
+        AgentEventProcessor.Session s = new AgentEventProcessor.Session(null, book);
+
+        p.onTimer(s, SCHEDULE_MS);
+
+        EventEnvelope fired = s.outputs.get(0);
+        assertEquals(AgentEventProcessor.CHANGELOG_EVENT_TYPE, fired.getEventType());
+        assertEquals("s1", scheduleChange(fired).get("id").asText());
+        assertEquals(SCHEDULE_TIMEPOINT, scheduleChange(fired).get("timepoint").asText());
+        assertEquals("FIRED", scheduleChange(fired).get("status").asText());
+        assertEquals(SCHEDULE_MS, fired.getTimestamp());
+    }
+
+    @Test
+    @DisplayName("schedule changes are not published when the agent has no changelog topic")
+    void noScheduleChangelogWithoutTopic() throws Exception {
+        String result = "{\"ent\":{\"a\":1},\"scheduleRequests\":[{\"id\":\"s1\",\"status\":\"START\","
+            + "\"timepoint\":\"" + SCHEDULE_TIMEPOINT + "\"}]}";
+        AgentEventProcessor p = processor(descriptor(operation()), new StubEngine(in -> json(result)));
+        AgentEventProcessor.Session s = session();
+
+        p.process(s, event("domain-event", "domain-events", 1000, "{\"id\":\"E1\"}"));
+
+        assertTrue(s.outputs.isEmpty());
+    }
+
+    @Test
+    @DisplayName("the reset sentinel publishes a CANCEL for every pending schedule")
+    void resetCancelsAreOnChangelog() throws Exception {
+        AgentDescriptor d = descriptor(operation());
+        d.setStateConfig(stateConfig(null, "changes"));
+        AgentEventProcessor p = processor(d, new StubEngine(in -> json(RESULT)));
+        ScheduleBook book = new ScheduleBook(new SchedulePtfState());
+        book.apply(List.of(new com.ibm.di.event.agent.ScheduleRequest("a", "d",
+            SCHEDULE_TIMEPOINT, com.ibm.di.event.agent.ScheduleRequest.Status.START)));
+        AgentEventProcessor.Session s = new AgentEventProcessor.Session(null, book);
+
+        p.process(s, event(AgentEventProcessor.ENTITY_RESET_EVENT_TYPE, null, 3000, "{}"));
+
+        assertEquals(1, s.outputs.size());
+        assertEquals("CANCEL", scheduleChange(s.outputs.get(0)).get("status").asText());
+        assertEquals("a", scheduleChange(s.outputs.get(0)).get("id").asText());
+    }
+
     @Test
     @DisplayName("an event past a pending timepoint fires the due schedule first, without recursion")
     void dueScheduleFiresBeforeEvent() throws Exception {

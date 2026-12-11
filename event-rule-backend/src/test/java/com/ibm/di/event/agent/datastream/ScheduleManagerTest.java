@@ -288,6 +288,40 @@ class ScheduleManagerTest {
         }
     }
 
+    // ── Changes reported for the changelog ────────────────────────────────────
+
+    @Nested
+    @DisplayName("apply() return value (changelog)")
+    class ReportedChanges {
+
+        private List<String> summary(List<ScheduleRequest> changes) {
+            List<String> s = new ArrayList<>();
+            for (ScheduleRequest c : changes) s.add(c.getStatus() + ":" + c.getId() + "@" + c.getTimepoint());
+            return s;
+        }
+
+        @Test
+        void reportsStartUpdateAndCancelWithTheirTimepoint() throws Exception {
+            assertEquals(List.of("START:a@" + T1), summary(mgr.apply(List.of(start("a", T1)), timers)));
+            assertEquals(List.of("UPDATE:a@" + T2), summary(mgr.apply(List.of(update("a", T2)), timers)));
+            assertEquals(List.of("CANCEL:a@" + T2), summary(mgr.apply(List.of(cancel("a")), timers)));
+        }
+
+        @Test
+        void ignoredRequestsAreNotReported() throws Exception {
+            assertTrue(mgr.apply(List.of(update("x", T1), cancel("x")), timers).isEmpty());
+        }
+
+        @Test
+        void cancelAllReportsEverySchedule() throws Exception {
+            mgr.apply(List.of(start("a", T1), start("b", T2)), timers);
+            List<String> s = summary(mgr.apply(List.of(cancelAll()), timers));
+            assertEquals(2, s.size());
+            assertTrue(s.contains("CANCEL:a@" + T1));
+            assertTrue(s.contains("CANCEL:b@" + T2));
+        }
+    }
+
     // ── CANCEL / CANCELALL ────────────────────────────────────────────────────
 
     @Nested

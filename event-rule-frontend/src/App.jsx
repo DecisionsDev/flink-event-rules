@@ -32,7 +32,8 @@ import { useKafkaNotifications } from './useKafkaNotifications';
 import { useEventStream } from './useEventStream';
 import NotificationContainer from './NotificationContainer';
 import LiveExecutionTimeline from './LiveExecutionTimeline';
-import { isSystemTopicType } from './systemTopics';
+import ScheduleRequestChanges, { isScheduleRequestChange } from './ScheduleRequestChanges';
+import { isSystemTopicType, isChangelogTopicType } from './systemTopics';
 
 // Configuration constants
 // MAX_EVENTS_DISPLAY is initialised from the BFF /api/config endpoint so it
@@ -742,7 +743,9 @@ function App() {
                       .filter(ot => !sharedNames.has(ot.name))
                       .filter(ot => showChangelogs || !isSystemTopicType(ot.type))
                       .map(ot => {
-                        const allEvents = eventsByType[ot.name] || [];
+                        // Schedule request changes are listed in their own section, not here
+                        const allEvents = (eventsByType[ot.name] || []).filter(ev =>
+                          !(isChangelogTopicType(ot.type) && isScheduleRequestChange(ev)));
                         const show = showFiltered[ot.name] || false;
                         const { visible: visibleEvents, hidden: hiddenCount } =
                           applyOutboundFilter(allEvents, ot, show);
@@ -798,6 +801,16 @@ function App() {
                   </>
                 );
               })()}
+
+              {/* ── Schedule request changes (system topic): after the topic sections ── */}
+              {showChangelogs && (
+                <ScheduleRequestChanges
+                  eventsByType={eventsByType}
+                  descriptor={descriptor}
+                  agentsJson={agentsJson}
+                  maxEvents={maxEventsDisplay}
+                />
+              )}
             </div>
           </div>
         )}

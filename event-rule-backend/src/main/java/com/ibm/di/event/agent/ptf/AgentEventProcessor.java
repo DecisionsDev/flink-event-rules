@@ -58,7 +58,7 @@ public final class AgentEventProcessor {
     public static final String ENTITY_RESET_EVENT_TYPE = "__ENTITY_RESET__";
 
     /** Event type of the envelopes written to the changelog topic. */
-    public static final String CHANGELOG_EVENT_TYPE = "entity-changelog";
+    public static final String CHANGELOG_EVENT_TYPE = ScheduleRequests.CHANGELOG_EVENT_TYPE;
 
     /** Event type of the envelopes written to the error topic. */
     public static final String ERROR_EVENT_TYPE = "agent-error";
@@ -140,7 +140,7 @@ public final class AgentEventProcessor {
         // ── Sentinel: targeted per-entity state reset ─────────────────────
         if (isEntityResetEvent(event)) {
             s.state = null;
-            s.book.cancelAll();
+            emitScheduleChanges(s, s.book.cancelAll(), event);
             s.reset = true;
             LOG.info("[{}] Entity state cleared for entityId={}",
                 descriptor.getAgentId(), event.getEntityId());
@@ -195,7 +195,7 @@ public final class AgentEventProcessor {
             }
 
             // ── Step 9: schedule requests ─────────────────────────────────
-            processScheduleRequests(s, ruleResult, operation);
+            processScheduleRequests(s, ruleResult, operation, event);
         }
 
         // ── Step 10: history ──────────────────────────────────────────────
@@ -240,18 +240,35 @@ public final class AgentEventProcessor {
     /** Removes the requests of {@code timestamp} and processes one Schedule event per request. */
     private void fireSchedules(Session s, long timestamp) throws Exception {
         for (ScheduleRequest r : s.book.fire(timestamp)) {
-            process(s, ScheduleRequests.buildEvent(r, timestamp, s.book.getEntityId()));
+            EventEnvelope scheduleEvent = ScheduleRequests.buildEvent(r, timestamp, s.book.getEntityId());
+            if (publishesScheduleChanges()) {
+                s.outputs.add(ScheduleRequests.buildFiredChangeLogEvent(scheduleEvent, descriptor.getEntityType()));
+            }
+            process(s, scheduleEvent);
         }
     }
 
-    private void processScheduleRequests(Session s, JsonNode ruleResult, String operation) {
+    private void processScheduleRequests(Session s, JsonNode ruleResult, String operation,
+                                         EventEnvelope event) {
         if (ruleResult == null) return;
         RulesetConfig.OperationConfig opConfig = descriptor.getRuleset().findOperation(operation);
         String field = opConfig != null ? opConfig.scheduleRequestsField() : null;
         if (field == null) return;
         List<ScheduleRequest> requests =
             ScheduleRequests.parseRequests(ruleResult.get(field), descriptor.getAgentId());
-        s.book.apply(requests);
+        emitScheduleChanges(s, s.book.apply(requests), event);
+    }
+
+    private boolean publishesScheduleChanges() {
+        return descriptor.getStateConfig() != null && descriptor.getStateConfig().hasChangeLogTopic();
+    }
+
+    /** Publishes the schedule request changes (start, update, cancel) on the changelog output. */
+    private void emitScheduleChanges(Session s, List<ScheduleRequest> changes, EventEnvelope inbound) {
+        if (!publishesScheduleChanges()) return;
+        for (ScheduleRequest change : changes) {
+            s.outputs.add(ScheduleRequests.buildChangeLogEvent(change, inbound, descriptor.getEntityType()));
+        }
     }
 
     // ── Helpers ported from StatefulAgentProcessor ────────────────────────────

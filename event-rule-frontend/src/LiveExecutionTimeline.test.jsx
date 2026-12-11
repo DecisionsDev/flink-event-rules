@@ -80,14 +80,13 @@ describe('LiveExecutionTimeline — system topics', () => {
     expect(countText(container)).toBe('2 events');
   });
 
-  test('shows both change-log topics and agent-error when showSystemTopics is true', () => {
+  test('shows agent-error but never change-log topics when showSystemTopics is true', () => {
     const { container } = render(
       <LiveExecutionTimeline eventsByType={EVENTS} descriptor={DESCRIPTOR} showSystemTopics />
     );
-    expect(countText(container)).toBe('5 events');
+    expect(countText(container)).toBe('3 events');
     const legend = legendText(container);
-    expect(legend).toContain('Entity Changelog (Aircraft)');
-    expect(legend).toContain('Entity Changelog (Airport)');
+    expect(legend.some(l => l.includes('Entity Changelog'))).toBe(false);
     expect(legend).toContain('Agent Errors');
   });
 });

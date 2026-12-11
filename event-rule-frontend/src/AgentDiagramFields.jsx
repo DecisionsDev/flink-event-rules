@@ -15,13 +15,25 @@ export const STATE_BACKENDS = ['', 'rocksdb', 'heap'];
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-/** Label + hint + control, in the editor's field layout. */
+/**
+ * Label + hint + control, in the editor's field layout. A single control child gets the id the
+ * label points to and is described by the hint, so it has an accessible name.
+ */
 export function Field({ label, hint, children }) {
+  const uid = useId();
+  const only = React.Children.count(children) === 1 && React.isValidElement(children) ? children : null;
+  const controlId = only?.props?.id || `${uid}-control`;
+  const hintId = `${uid}-hint`;
   return (
     <div className="ade-field-group">
-      <label className="ade-field-label">{label}</label>
-      {hint && <div className="ade-field-hint">{hint}</div>}
-      {children}
+      <label className="ade-field-label" htmlFor={only ? controlId : undefined}>{label}</label>
+      {hint && <div className="ade-field-hint" id={hintId}>{hint}</div>}
+      {only
+        ? React.cloneElement(only, {
+          id: controlId,
+          'aria-describedby': hint ? hintId : only.props['aria-describedby'],
+        })
+        : children}
     </div>
   );
 }
